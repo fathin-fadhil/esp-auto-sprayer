@@ -17,7 +17,7 @@ Target board: **ESP32 DevKit V1** (safe on both 30-pin and 38-pin variants; all 
 | | Yellow (`DATA`) | `GPIO 4` | **Requires external `4.7kΩ` resistor between `GPIO 4` and `3V3`** |
 | **Float Switch** | Wire 1 | `GPIO 16` | `INPUT_PULLUP` (`LOW` = water low) |
 | | Wire 2 | `GND` | Closes to `GND` when water level drops |
-| **Pump Relay** | `IN` / `SIG` | `GPIO 23` | **Active-HIGH** (`HIGH` = pump ON, `LOW` = OFF) |
+| **Pump Relay** | `IN` / `SIG` | `GPIO 27` (`D27`) | **Active-HIGH** (`HIGH` = pump ON, `LOW` = OFF) |
 | | `VCC` | `VIN` (5V) or `3V3`* | Match your relay board's coil rating (usually 5V) |
 | | `GND` | `GND` | Common ground with ESP32 |
 | **Button 1** (Relay) | Leg 1 / Leg 2 | `GPIO 32` & `GND` | `INPUT_PULLUP` (`LOW` = pressed, toggles relay) |
@@ -37,9 +37,9 @@ Target board: **ESP32 DevKit V1** (safe on both 30-pin and 38-pin variants; all 
 - **Push Buttons & Float Switch:**
   No external resistors needed. Wire one terminal to the assigned GPIO and the other terminal to `GND`. The sketch enables `INPUT_PULLUP` internally.
 - **Relay Boot Safety (Optional `10kΩ` Pull-Down):**
-  `GPIO 23` is forced `LOW` immediately at startup, but floats briefly during the ESP32 ROM bootloader (~50–200ms). If your Active-HIGH relay clicks briefly on power-up, add a `10kΩ` resistor between `GPIO 23` and `GND`.
+  `GPIO 27` (`D27`) is forced `LOW` immediately at startup and has no boot PWM pulse, but floats briefly during the ROM bootloader (~50–200ms). If your Active-HIGH relay clicks briefly on power-up, add a `10kΩ` resistor between `GPIO 27` and `GND`.
 - **Free Safe GPIOs Left for Later:**
-  `GPIO 13, 14, 17, 18, 19, 26, 27` (plus input-only ADC1 `34, 35, 36, 39`) remain unused.
+  `GPIO 13, 14, 17, 18, 19, 23, 26` (plus input-only ADC1 `34, 35, 36, 39`) remain unused.
 
 ---
 

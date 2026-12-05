@@ -12,7 +12,7 @@
  *   GPIO 22 : I2C LCD SCL
  *   GPIO  4 : DS18B20 Data (with external 4.7k ohm pull-up to 3.3V)
  *   GPIO 16 : Water Level Float Switch to GND (INPUT_PULLUP, LOW = water low)
- *   GPIO 23 : Pump Relay IN (Active-HIGH, HIGH = pump ON, LOW = pump OFF)
+ *   GPIO 27 : Pump Relay IN (Active-HIGH, HIGH = pump ON, LOW = pump OFF)
  *   GPIO 32 : Push Button 1 to GND (INPUT_PULLUP, toggles Pump Relay)
  *   GPIO 33 : Push Button 2 to GND (INPUT_PULLUP)
  *   GPIO 25 : Push Button 3 to GND (INPUT_PULLUP)
@@ -31,7 +31,7 @@ constexpr uint8_t LCD_SDA_PIN      = 21;
 constexpr uint8_t LCD_SCL_PIN      = 22;
 constexpr uint8_t ONE_WIRE_BUS_PIN = 4;
 constexpr uint8_t FLOAT_SWITCH_PIN = 16;
-constexpr uint8_t RELAY_PIN        = 23;
+constexpr uint8_t RELAY_PIN        = 27;
 constexpr uint8_t BTN1_PIN         = 32;
 constexpr uint8_t BTN2_PIN         = 33;
 constexpr uint8_t BTN3_PIN         = 25;
