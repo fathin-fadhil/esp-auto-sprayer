@@ -7,3 +7,6 @@ docs/
 docs/*
 tests/build/
 .superpowers/
+
+.agents/
+skills-lock.json
