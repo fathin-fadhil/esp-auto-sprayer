@@ -26,6 +26,40 @@ static void pad16(char* dst, const char* src) {
   dst[16] = '\0';
 }
 
+static void formatScrollWindow(char* dst, size_t width, const char* src, uint32_t elapsedMs) {
+  constexpr uint32_t kStartPauseMs = 800;
+  constexpr uint32_t kStepMs       = 350;
+  constexpr uint32_t kEndPauseMs   = 1000;
+
+  if (dst == nullptr || width == 0) return;
+  size_t len = (src != nullptr) ? strlen(src) : 0;
+
+  size_t offset = 0;
+  if (len > width) {
+    size_t   maxOffset = len - width;
+    uint32_t moveMs    = static_cast<uint32_t>(maxOffset) * kStepMs;
+    uint32_t cycleMs   = kStartPauseMs + moveMs + kEndPauseMs;
+    uint32_t phase     = elapsedMs % cycleMs;
+    if (phase < kStartPauseMs) {
+      offset = 0;
+    } else if (phase < kStartPauseMs + moveMs) {
+      offset = static_cast<size_t>((phase - kStartPauseMs) / kStepMs);
+    } else {
+      offset = maxOffset;
+    }
+  }
+
+  size_t i = 0;
+  while (i < width && (offset + i) < len) {
+    dst[i] = src[offset + i];
+    ++i;
+  }
+  while (i < width) {
+    dst[i++] = ' ';
+  }
+  dst[width] = '\0';
+}
+
 static int32_t wrapAdjust(int32_t val, int32_t minVal, int32_t maxVal, int32_t delta) {
   int32_t span = maxVal - minVal + 1;
   int32_t offset = ((val - minVal) + delta) % span;
@@ -48,9 +82,10 @@ void UiController::init(uint32_t nowMs) {
 }
 
 void UiController::showToast(const char* line0, const char* line1, uint32_t nowMs, uint32_t durationMs) {
-  pad16(toastRow0_, line0);
-  pad16(toastRow1_, line1);
+  snprintf(toastRow0_, sizeof(toastRow0_), "%s", (line0 != nullptr) ? line0 : "");
+  snprintf(toastRow1_, sizeof(toastRow1_), "%s", (line1 != nullptr) ? line1 : "");
   toastActive_    = true;
+  toastStartMs_   = nowMs;
   toastEndMs_     = nowMs + durationMs;
   backlightOn_    = true;
   lastActivityMs_ = nowMs;
@@ -453,13 +488,18 @@ UiActions UiController::handleButton(const ButtonEvent& ev,
 static void renderTwoRowMenu(const char* const* items,
                              uint8_t count,
                              uint8_t cursor,
+                             uint32_t elapsedMs,
                              LcdFrame& out) {
   uint8_t topIdx = (cursor + 1 < count) ? cursor : (count > 1 ? static_cast<uint8_t>(count - 2) : 0);
+  char s0[16];
+  char s1[16];
   char b0[17];
   char b1[17];
-  snprintf(b0, sizeof(b0), "%c%-15.15s", (topIdx == cursor) ? GLYPH_CURSOR : ' ', items[topIdx]);
+  formatScrollWindow(s0, 15, items[topIdx], (topIdx == cursor) ? elapsedMs : 0);
+  snprintf(b0, sizeof(b0), "%c%s", (topIdx == cursor) ? GLYPH_CURSOR : ' ', s0);
   if (topIdx + 1 < count) {
-    snprintf(b1, sizeof(b1), "%c%-15.15s", (topIdx + 1 == cursor) ? GLYPH_CURSOR : ' ', items[topIdx + 1]);
+    formatScrollWindow(s1, 15, items[topIdx + 1], (topIdx + 1 == cursor) ? elapsedMs : 0);
+    snprintf(b1, sizeof(b1), "%c%s", (topIdx + 1 == cursor) ? GLYPH_CURSOR : ' ', s1);
   } else {
     b1[0] = '\0';
   }
@@ -476,8 +516,9 @@ void UiController::renderFrame(const SprayerEngine& engine,
   out.backlightOn = backlightOn_;
 
   if (toastActive_) {
-    memcpy(out.row0, toastRow0_, sizeof(out.row0));
-    memcpy(out.row1, toastRow1_, sizeof(out.row1));
+    uint32_t elapsed = (nowMs >= toastStartMs_) ? (nowMs - toastStartMs_) : 0;
+    formatScrollWindow(out.row0, 16, toastRow0_, elapsed);
+    formatScrollWindow(out.row1, 16, toastRow1_, elapsed);
     return;
   }
 
@@ -584,10 +625,13 @@ void UiController::renderFrame(const SprayerEngine& engine,
       pad16(out.row0, r0);
 
       if (net.wifiConnected) {
-        snprintf(r1, sizeof(r1), "WiFi:%-11.11s", net.ssid);
+        char ssidWin[12];
+        uint32_t elapsed = (nowMs >= lastPageMoveMs_) ? (nowMs - lastPageMoveMs_) : 0;
+        formatScrollWindow(ssidWin, 11, net.ssid, elapsed);
+        snprintf(r1, sizeof(r1), "WiFi:%s", ssidWin);
       } else if (net.wifiConnecting) {
         snprintf(r1, sizeof(r1), "WiFi:SAMBUNG...");
-      } else if (engine.getConfig().wifiSsid[0] == '\0') {
+      } else if (net.ssid[0] == '\0' && engine.getConfig().wifiSsid[0] == '\0') {
         snprintf(r1, sizeof(r1), "WiFi:BELUM ATUR");
       } else {
         snprintf(r1, sizeof(r1), "WiFi:TERPUTUS");
@@ -639,7 +683,8 @@ void UiController::renderFrame(const SprayerEngine& engine,
         LcdText::MENU_MANUAL,
         LcdText::MENU_WIFI,
         LcdText::MENU_EXIT};
-    renderTwoRowMenu(kMainItems, 6, menuCursor_, out);
+    uint32_t elapsed = (nowMs >= lastActivityMs_) ? (nowMs - lastActivityMs_) : 0;
+    renderTwoRowMenu(kMainItems, 6, menuCursor_, elapsed, out);
     return;
   }
 
@@ -649,7 +694,8 @@ void UiController::renderFrame(const SprayerEngine& engine,
         LcdText::MODE_INT_ITEM,
         LcdText::MODE_SCH_ITEM,
         LcdText::MENU_BACK};
-    renderTwoRowMenu(kModeItems, 4, menuCursor_, out);
+    uint32_t elapsed = (nowMs >= lastActivityMs_) ? (nowMs - lastActivityMs_) : 0;
+    renderTwoRowMenu(kModeItems, 4, menuCursor_, elapsed, out);
     return;
   }
 

@@ -94,9 +94,10 @@ class UiController {
   uint32_t      lastBlinkMs_     = 0;
 
   bool          toastActive_     = false;
+  uint32_t      toastStartMs_    = 0;
   uint32_t      toastEndMs_      = 0;
-  char          toastRow0_[17]   = "";
-  char          toastRow1_[17]   = "";
+  char          toastRow0_[48]   = "";
+  char          toastRow1_[48]   = "";
 };
 
 #ifdef ARDUINO

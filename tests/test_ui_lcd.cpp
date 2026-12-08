@@ -208,11 +208,75 @@ static void testEmergencyStopAndSetupModeExitAndAllFrames16() {
   assertFrame16(f);
 }
 
+static void testOverflowingTextScrollsRight() {
+  SprayerConfig cfg = makeDefaultConfig();
+  SprayerEngine eng;
+  eng.init(cfg, 100);
+
+  NetworkState net{};
+  net.wifiConnected = true;
+  net.timeSynced    = true;
+  strcpy(net.ssid, "KebunPestisidaUtama01");  // 21 chars (> 11-char SSID window)
+  strcpy(net.tzLabel, "WIB+07");
+
+  UiController ui;
+  ui.init(0);
+
+  struct tm now = makeTm(2026, 12, 9, 14, 32);
+  TelemetrySnapshot tel = eng.buildTelemetry(28.5f, true, true, false, 100, 1796797920, true, &now);
+  LcdFrame f{};
+
+  // Move to Home Page 2 at t=1000
+  ui.handleButton(ButtonEvent{ButtonId::BOTTOM, ButtonEventType::SHORT_RELEASE, 1}, eng, net, false, 1000);
+
+  // During initial 800ms pause -> offset 0 ("KebunPestis")
+  ui.renderFrame(eng, tel, net, &now, 1000, f);
+  assertFrame16(f);
+  assert(strcmp(f.row1, "WiFi:KebunPestis") == 0);
+
+  ui.renderFrame(eng, tel, net, &now, 1700, f);
+  assert(strcmp(f.row1, "WiFi:KebunPestis") == 0);
+
+  // After initial pause + 1 step (800 + 350 = 1150ms -> t=2150) -> offset 1 ("ebunPestisi")
+  ui.renderFrame(eng, tel, net, &now, 2150, f);
+  assertFrame16(f);
+  assert(strcmp(f.row1, "WiFi:ebunPestisi") == 0);
+
+  // At maxOffset = 21 - 11 = 10 steps (800 + 10*350 = 4300ms -> t=5300) -> end visible ("sidaUtama01")
+  ui.renderFrame(eng, tel, net, &now, 5300, f);
+  assertFrame16(f);
+  assert(strcmp(f.row1, "WiFi:sidaUtama01") == 0);
+
+  // Still holding at end during 1000ms end pause (t=6200)
+  ui.renderFrame(eng, tel, net, &now, 6200, f);
+  assert(strcmp(f.row1, "WiFi:sidaUtama01") == 0);
+
+  // Wraps cleanly back to offset 0 after end pause (800 + 10*350 + 1000 = 5300ms -> t=6300)
+  ui.renderFrame(eng, tel, net, &now, 6300, f);
+  assert(strcmp(f.row1, "WiFi:KebunPestis") == 0);
+
+  // Short SSID stays static at any time
+  strcpy(net.ssid, "KebunWiFi");
+  ui.renderFrame(eng, tel, net, &now, 5300, f);
+  assert(strcmp(f.row1, "WiFi:KebunWiFi  ") == 0);
+
+  // Long toast (> 16 chars) also scrolls smoothly
+  ui.showToast("TERHUBUNG!", "KebunPestisidaUtama01", 7000, 6000);
+  ui.renderFrame(eng, tel, net, &now, 7000, f);
+  assertFrame16(f);
+  assert(strcmp(f.row1, "KebunPestisidaUt") == 0);
+  // maxOffset = 21 - 16 = 5 steps -> 800 + 5*350 = 2550ms -> t=9550
+  ui.renderFrame(eng, tel, net, &now, 9550, f);
+  assertFrame16(f);
+  assert(strcmp(f.row1, "PestisidaUtama01") == 0);
+}
+
 int main() {
   testBacklightSleepSwallowsFirstPressAndMenuTimeout();
   testIntervalEditorAccelCancelAndSave();
   testScheduleEditorPerSlotDurations();
   testEmergencyStopAndSetupModeExitAndAllFrames16();
+  testOverflowingTextScrollsRight();
   printf("test_ui_lcd: ALL PASSED\n");
   return 0;
 }
