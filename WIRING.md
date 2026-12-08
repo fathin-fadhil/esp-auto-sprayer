@@ -80,7 +80,7 @@ Target board: **ESP32 DevKit V1** (safe on both 30-pin and 38-pin variants; all 
 
 ## 5. Measured Resource Usage (`esp32:esp32 3.3.7`, Default Partition)
 
-- **Flash (Program Storage):** `1,126,492 bytes` (`85%` of `1,310,720 bytes`)
+- **Flash (Program Storage):** `1,126,568 bytes` (`85%` of `1,310,720 bytes`)
 - **Static RAM (Global Variables):** `51,720 bytes` (`15%` of `327,680 bytes`, leaving `275,960 bytes` free for heap and RTOS stacks)
 - **RTOS Task Stacks:** `ControlTask` (Core 1, Prio 3) = `4096 B`; `NetworkTask` (Core 0, Prio 1) = `8192 B`
 - **Watchdog:** Hardware Task Watchdog (`esp_task_wdt`, 8s timeout) enrolled on `ControlTask`

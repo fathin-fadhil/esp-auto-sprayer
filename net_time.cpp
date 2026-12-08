@@ -75,6 +75,17 @@ h2{color:#1f6f43}</style></head><body><div class="card">
 <p>ESP32 sedang menyambungkan ke Wi-Fi.<br>Silakan periksa layar LCD perangkat.</p>
 </div></body></html>)HTML";
 
+static const char kPortalRescanHtml[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="id"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="refresh" content="5;url=/">
+<title>Memindai Wi-Fi</title>
+<style>body{font-family:sans-serif;background:#f3f6f4;color:#1b2a1f;padding:24px;text-align:center}
+.card{max-width:400px;margin:0 auto;background:#fff;border-radius:10px;padding:22px;box-shadow:0 2px 10px rgba(0,0,0,.08)}
+h2{color:#1f6f43}</style></head><body><div class="card">
+<h2>Memindai Ulang Wi-Fi...</h2>
+<p>Harap tunggu 5 detik, lalu hubungkan kembali ke <b>AutoSprayer</b> jika terputus.</p>
+</div></body></html>)HTML";
+
 static void publishNetState() {
   if (sStateMutex == nullptr || sSharedState == nullptr) return;
   if (xSemaphoreTake(sStateMutex, pdMS_TO_TICKS(20)) == pdTRUE) {
@@ -158,6 +169,7 @@ static void applyNtpWithCurrentTz() {
 static void detectTimezoneViaIpApi() {
   sTzLastAttemptMs = millis();
   HTTPClient http;
+  http.setConnectTimeout(3000);
   http.setTimeout(3000);
   if (!http.begin("http://ip-api.com/line/?fields=status,offset,timezone")) {
     Serial.println("[NET] TZ lookup HTTP begin failed; keeping WIB fallback");
@@ -167,24 +179,31 @@ static void detectTimezoneViaIpApi() {
 
   int code = http.GET();
   if (code == 200) {
-    String body = http.getString();
-    int32_t offsetSec = DEFAULT_TZ_OFFSET_SEC;
-    char tzName[40]   = "";
-    if (parseIpApiLineResponse(body.c_str(), &offsetSec, tzName, sizeof(tzName))) {
-      sTzDetectedThisBoot = true;
-      sTzRetryScheduled   = false;
-      Serial.print("[NET] Auto TZ detected: ");
-      Serial.print(tzName);
-      Serial.print(" (offset ");
-      Serial.print(offsetSec);
-      Serial.println("s)");
-      if (offsetSec != sNetCfg.tzOffsetSec) {
-        sNetCfg.tzOffsetSec = offsetSec;
-        storageUpdateNetworkConfig(sNetCfg);
+    int contentLen = http.getSize();
+    if (contentLen <= 256) {
+      WiFiClient* stream = http.getStreamPtr();
+      char buf[128];
+      size_t n = (stream != nullptr) ? stream->readBytes(buf, sizeof(buf) - 1) : 0;
+      buf[n] = '\0';
+
+      int32_t offsetSec = DEFAULT_TZ_OFFSET_SEC;
+      char tzName[40]   = "";
+      if (parseIpApiLineResponse(buf, &offsetSec, tzName, sizeof(tzName))) {
+        sTzDetectedThisBoot = true;
+        sTzRetryScheduled   = false;
+        Serial.print("[NET] Auto TZ detected: ");
+        Serial.print(tzName);
+        Serial.print(" (offset ");
+        Serial.print(offsetSec);
+        Serial.println("s)");
+        if (offsetSec != sNetCfg.tzOffsetSec) {
+          sNetCfg.tzOffsetSec = offsetSec;
+          storageUpdateNetworkConfig(sNetCfg);
+        }
+        applyNtpWithCurrentTz();
+        http.end();
+        return;
       }
-      applyNtpWithCurrentTz();
-      http.end();
-      return;
     }
   }
   http.end();
@@ -282,6 +301,11 @@ static void handlePortalSave() {
   }
 
   storageUpdateNetworkConfig(sNetCfg);
+  sNtpConfigured = false;
+  formatTzShortLabel(sNetCfg.tzOffsetSec, sLocalNet.tzLabel, sizeof(sLocalNet.tzLabel));
+  sLocalNet.tzOffsetSec = sNetCfg.tzOffsetSec;
+  publishNetState();
+
   sWebServer.send_P(200, PSTR("text/html; charset=utf-8"), kPortalSavedHtml);
   sSaveRequested = true;
 }
@@ -289,8 +313,7 @@ static void handlePortalSave() {
 static void handlePortalRescan() {
   sSetupLastActivity = millis();
   sRescanRequested   = true;
-  sWebServer.sendHeader("Location", "/");
-  sWebServer.send(302, "text/plain", "Rescanning");
+  sWebServer.send_P(200, PSTR("text/html; charset=utf-8"), kPortalRescanHtml);
 }
 
 static void handlePortalNotFound() {
@@ -309,10 +332,14 @@ static void startApAndServers() {
   delay(100);
 
   sDnsServer.start(53, "*", WiFi.softAPIP());
-  sWebServer.on("/", HTTP_GET, handlePortalRoot);
-  sWebServer.on("/save", HTTP_POST, handlePortalSave);
-  sWebServer.on("/rescan", HTTP_GET, handlePortalRescan);
-  sWebServer.onNotFound(handlePortalNotFound);
+  static bool sRoutesRegistered = false;
+  if (!sRoutesRegistered) {
+    sWebServer.on("/", HTTP_GET, handlePortalRoot);
+    sWebServer.on("/save", HTTP_POST, handlePortalSave);
+    sWebServer.on("/rescan", HTTP_GET, handlePortalRescan);
+    sWebServer.onNotFound(handlePortalNotFound);
+    sRoutesRegistered = true;
+  }
   sWebServer.begin();
 }
 
@@ -367,6 +394,10 @@ static bool connectStaBlocking(uint32_t timeoutMs) {
 
   uint32_t start = millis();
   while (WiFi.status() != WL_CONNECTED && (millis() - start < timeoutMs)) {
+    if (sNetQueue != nullptr && uxQueueMessagesWaiting(sNetQueue) > 0) {
+      Serial.println("[NET] STA connect interrupted by queued command");
+      break;
+    }
     vTaskDelay(pdMS_TO_TICKS(100));
   }
 
@@ -473,6 +504,12 @@ void netTimeTask(void* pvParameters) {
 
       if (sRescanRequested) {
         sRescanRequested = false;
+        uint32_t flushStart = millis();
+        while (millis() - flushStart < 400) {
+          sDnsServer.processNextRequest();
+          sWebServer.handleClient();
+          vTaskDelay(pdMS_TO_TICKS(10));
+        }
         sWebServer.stop();
         sDnsServer.stop();
         WiFi.softAPdisconnect(true);

@@ -159,6 +159,8 @@ static void controlTask(void* pvParameters) {
   uint32_t lastDiagLogMs    = millis();
   bool prevWaterLow         = false;
   bool firstFrame           = true;
+  bool setupEnterPending    = false;
+  uint32_t setupPendingMs   = 0;
 
   for (;;) {
     esp_task_wdt_reset();
@@ -171,6 +173,10 @@ static void controlTask(void* pvParameters) {
     if (xSemaphoreTake(gStateMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
       net = gSharedNetState;
       xSemaphoreGive(gStateMutex);
+    }
+
+    if (setupEnterPending && (net.setupModeActive || (nowMs - setupPendingMs >= 20000))) {
+      setupEnterPending = false;
     }
 
     // 2. Poll sensors & buttons
@@ -189,6 +195,12 @@ static void controlTask(void* pvParameters) {
     ControlCommand ctrlCmd{};
     while (xQueueReceive(gCtrlQueue, &ctrlCmd, 0) == pdTRUE) {
       if (ctrlCmd.type == ControlCmdType::NOTIFY_SETUP_ENDED) {
+        setupEnterPending = false;
+        // Refresh network snapshot under mutex so ssid/lastConnectFailed are never stale
+        if (xSemaphoreTake(gStateMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+          net = gSharedNetState;
+          xSemaphoreGive(gStateMutex);
+        }
         if (ctrlCmd.boolArg) {
           gUi.showToast(LcdText::TOAST_WIFI_OK, net.ssid, nowMs, 1800);
         } else if (net.lastConnectFailed) {
@@ -206,8 +218,11 @@ static void controlTask(void* pvParameters) {
     }
 
     // 4. Process button events through UI state machine
+    NetworkState effectiveNet = net;
+    effectiveNet.setupModeActive = net.setupModeActive || setupEnterPending;
+
     for (uint8_t i = 0; i < btnCount; ++i) {
-      UiActions act = gUi.handleButton(btnEvents[i], gSprayer, net, readings.waterLow, nowMs);
+      UiActions act = gUi.handleButton(btnEvents[i], gSprayer, effectiveNet, readings.waterLow, nowMs);
 
       if (act.modeChanged) {
         gSprayer.setMode(act.newMode, nowSec);
@@ -230,6 +245,9 @@ static void controlTask(void* pvParameters) {
         handleSprayerEvent(gSprayer.emergencyStop(nowSec), nowMs);
       }
       if (act.requestEnterSetup) {
+        setupEnterPending            = true;
+        setupPendingMs               = nowMs;
+        effectiveNet.setupModeActive = true;
         gSprayer.setSetupModeActive(true, nowSec);
         setRelay(false);
         NetCommand ncmd{NetCmdType::ENTER_SETUP};
@@ -242,7 +260,8 @@ static void controlTask(void* pvParameters) {
     }
 
     // 5. Sync Setup/Menu guards and tick sprayer state machine
-    gSprayer.setSetupModeActive(net.setupModeActive, nowSec);
+    bool effectiveSetup = net.setupModeActive || setupEnterPending;
+    gSprayer.setSetupModeActive(effectiveSetup, nowSec);
     gSprayer.setMenuActive(gUi.isInMenu());
 
     time_t epochNow = 0;
@@ -259,14 +278,15 @@ static void controlTask(void* pvParameters) {
     }
 
     // 6. Update UI & render 16x2 LCD
-    gUi.tick(nowMs, net.setupModeActive, gSprayer.isPumpOn(), readings.waterLow);
+    gUi.tick(nowMs, effectiveSetup, gSprayer.isPumpOn(), readings.waterLow);
     TelemetrySnapshot tel = gSprayer.buildTelemetry(
         readings.tempC, readings.tempValid, readings.tempInitDone,
         readings.waterLow, nowSec, static_cast<int64_t>(epochNow),
         net.timeSynced, &tmNow);
 
+    effectiveNet.setupModeActive = effectiveSetup;
     LcdFrame frame{};
-    gUi.renderFrame(gSprayer, tel, net, &tmNow, nowMs, frame);
+    gUi.renderFrame(gSprayer, tel, effectiveNet, &tmNow, nowMs, frame);
     lcdHwApply(frame, firstFrame);
     firstFrame = false;
 

@@ -10,18 +10,32 @@
 #include <freertos/semphr.h>
 #endif
 
-static uint32_t fnv1a32(const uint8_t* data, size_t len) {
-  uint32_t hash = 2166136261UL;
+static void fnvUpdate(uint32_t& hash, const void* data, size_t len) {
+  const uint8_t* p = reinterpret_cast<const uint8_t*>(data);
   for (size_t i = 0; i < len; ++i) {
-    hash ^= static_cast<uint32_t>(data[i]);
+    hash ^= static_cast<uint32_t>(p[i]);
     hash *= 16777619UL;
   }
-  return hash;
 }
 
 uint32_t computeConfigChecksum(const SprayerConfig& cfg) {
-  const size_t payloadLen = offsetof(SprayerConfig, checksum);
-  return fnv1a32(reinterpret_cast<const uint8_t*>(&cfg), payloadLen);
+  uint32_t hash = 2166136261UL;
+  fnvUpdate(hash, &cfg.version, sizeof(cfg.version));
+  fnvUpdate(hash, &cfg.mode, sizeof(cfg.mode));
+  fnvUpdate(hash, &cfg.intervalDelaySec, sizeof(cfg.intervalDelaySec));
+  fnvUpdate(hash, &cfg.intervalActiveSec, sizeof(cfg.intervalActiveSec));
+  fnvUpdate(hash, &cfg.scheduleCount, sizeof(cfg.scheduleCount));
+  for (uint8_t i = 0; i < MAX_SCHEDULE_SLOTS; ++i) {
+    fnvUpdate(hash, &cfg.slots[i].hour, sizeof(cfg.slots[i].hour));
+    fnvUpdate(hash, &cfg.slots[i].minute, sizeof(cfg.slots[i].minute));
+    fnvUpdate(hash, &cfg.slots[i].activeSec, sizeof(cfg.slots[i].activeSec));
+  }
+  fnvUpdate(hash, cfg.wifiSsid, sizeof(cfg.wifiSsid));
+  fnvUpdate(hash, cfg.wifiPass, sizeof(cfg.wifiPass));
+  fnvUpdate(hash, &cfg.wifiSetupSkipped, sizeof(cfg.wifiSetupSkipped));
+  fnvUpdate(hash, &cfg.tzMode, sizeof(cfg.tzMode));
+  fnvUpdate(hash, &cfg.tzOffsetSec, sizeof(cfg.tzOffsetSec));
+  return hash;
 }
 
 SprayerConfig makeDefaultConfig() {
@@ -232,6 +246,7 @@ bool storageSaveConfig(const SprayerConfig& cfg) {
 bool storageUpdateSprayerConfig(const SprayerConfig& src) {
   if (sNvsMutex != nullptr && xSemaphoreTake(sNvsMutex, pdMS_TO_TICKS(200)) == pdTRUE) {
     SprayerConfig current;
+    memset(&current, 0, sizeof(current));
     loadUnlocked(current);
     mergeSprayerFields(current, src);
     bool ok = saveUnlocked(current);
@@ -244,6 +259,7 @@ bool storageUpdateSprayerConfig(const SprayerConfig& src) {
 bool storageUpdateNetworkConfig(const SprayerConfig& src) {
   if (sNvsMutex != nullptr && xSemaphoreTake(sNvsMutex, pdMS_TO_TICKS(200)) == pdTRUE) {
     SprayerConfig current;
+    memset(&current, 0, sizeof(current));
     loadUnlocked(current);
     mergeNetworkFields(current, src);
     bool ok = saveUnlocked(current);

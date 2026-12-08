@@ -128,11 +128,22 @@ static void testPartialMergesDoNotClobber() {
   assert(merged2.scheduleCount == 2);
 }
 
+static void testChecksumIgnoresPoisonedPadding() {
+  SprayerConfig poisoned;
+  memset(&poisoned, 0xAA, sizeof(poisoned));
+  SprayerConfig clean = makeDefaultConfig();
+  mergeSprayerFields(poisoned, clean);
+  mergeNetworkFields(poisoned, clean);
+  assert(isConfigStructValid(poisoned));
+  assert(computeConfigChecksum(poisoned) == computeConfigChecksum(clean));
+}
+
 int main() {
   testDefaults();
   testSanitizeClamping();
   testChecksumAndVersionRejection();
   testPartialMergesDoNotClobber();
+  testChecksumIgnoresPoisonedPadding();
   printf("test_config_storage: ALL PASSED\n");
   return 0;
 }
