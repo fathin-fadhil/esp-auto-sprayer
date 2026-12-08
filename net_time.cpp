@@ -86,6 +86,10 @@ h2{color:#1f6f43}</style></head><body><div class="card">
 <p>Harap tunggu 5 detik, lalu hubungkan kembali ke <b>AutoSprayer</b> jika terputus.</p>
 </div></body></html>)HTML";
 
+static bool hasElapsedMs(uint32_t nowMs, uint32_t startMs, uint32_t durationMs) {
+  return static_cast<int32_t>(nowMs - startMs) >= static_cast<int32_t>(durationMs);
+}
+
 static void publishNetState() {
   if (sStateMutex == nullptr || sSharedState == nullptr) return;
   if (xSemaphoreTake(sStateMutex, pdMS_TO_TICKS(20)) == pdTRUE) {
@@ -495,8 +499,6 @@ void netTimeTask(void* pvParameters) {
       }
     }
 
-    uint32_t nowMs = millis();
-
     // 2. Setup Mode loop
     if (sSetupActive) {
       sDnsServer.processNextRequest();
@@ -518,7 +520,7 @@ void netTimeTask(void* pvParameters) {
       } else if (sSaveRequested) {
         sSaveRequested = false;
         exitSetupMode(true, false);
-      } else if (nowMs - sSetupLastActivity >= SETUP_TIMEOUT_MS) {
+      } else if (hasElapsedMs(millis(), sSetupLastActivity, SETUP_TIMEOUT_MS)) {
         Serial.println("[NET] Setup Mode idle timeout (5 min)");
         exitSetupMode(false, false);
       }
@@ -548,7 +550,7 @@ void netTimeTask(void* pvParameters) {
 
       // Single retry for auto-TZ after 10 minutes if initial attempt failed
       if (sNetCfg.tzMode == TzMode::AUTO && !sTzDetectedThisBoot && sTzRetryScheduled &&
-          (nowMs - sTzLastAttemptMs >= TZ_RETRY_INTERVAL_MS)) {
+          hasElapsedMs(millis(), sTzLastAttemptMs, TZ_RETRY_INTERVAL_MS)) {
         sTzRetryScheduled = false;
         detectTimezoneViaIpApi();
       }
@@ -560,8 +562,9 @@ void netTimeTask(void* pvParameters) {
         Serial.println("[NET] Wi-Fi disconnected; background retry armed");
       }
 
-      if (sNetCfg.wifiSsid[0] != '\0' && (nowMs - sLastStaAttemptMs >= WIFI_RETRY_INTERVAL_MS)) {
-        sLastStaAttemptMs = nowMs;
+      if (sNetCfg.wifiSsid[0] != '\0' &&
+          hasElapsedMs(millis(), sLastStaAttemptMs, WIFI_RETRY_INTERVAL_MS)) {
+        sLastStaAttemptMs = millis();
         WiFi.mode(WIFI_STA);
         WiFi.begin(sNetCfg.wifiSsid, sNetCfg.wifiPass);
         Serial.println("[NET] Background Wi-Fi reconnect attempt...");
