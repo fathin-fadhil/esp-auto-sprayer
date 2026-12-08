@@ -1,11 +1,11 @@
 /*
  * ESP32 Auto-Sprayer — Full Production Firmware
  *
- * Board: ESP32 DevKit V1 (Arduino IDE, Core 2.x / 3.x compatible)
- * Required Third-Party Libraries (already installed):
- *   - OneWire (Paul Stoffregen)
- *   - DallasTemperature (Miles Burton)
- *   - LiquidCrystal_I2C (Frank de Brabander)
+ * Board: DOIT ESP32 DevKit V1 (PlatformIO, espressif32 Arduino framework)
+ * Managed Libraries (platformio.ini):
+ *   - paulstoffregen/OneWire
+ *   - milesburton/DallasTemperature
+ *   - marcoschwartz/LiquidCrystal_I2C
  *
  * Architecture (FreeRTOS Dual-Task):
  *   - ControlTask (Core 1, Priority 3, 20ms): Relay, float-switch dry-run

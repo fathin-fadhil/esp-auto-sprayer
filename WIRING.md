@@ -41,15 +41,24 @@ Target board: **ESP32 DevKit V1** (safe on both 30-pin and 38-pin variants; all 
 
 ---
 
-## 3. Arduino IDE Setup
+## 3. PlatformIO Setup (VSCode & CLI)
 
-1. **Board:** Select **DOIT ESP32 DEVKIT V1** (or **ESP32 Dev Module**) in `Tools > Board` (`esp32` core 2.x or 3.x; verified on `3.3.7`).
-2. **Third-Party Libraries (no additional installs needed beyond these 3):**
-   - `OneWire` by Paul Stoffregen
-   - `DallasTemperature` by Miles Burton
-   - `LiquidCrystal_I2C` by Frank de Brabander
-3. **Upload:** Open `esp-auto-sprayer.ino` (Arduino IDE automatically compiles all `.h`/`.cpp` modules in the sketch folder) and upload to the ESP32.
-4. **Serial Monitor:** Open Serial Monitor at **`115200` baud** for English boot, control, safety, network, and 60-second stack/heap diagnostics.
+This project uses **PlatformIO** targeting `esp32doit-devkit-v1` (`espressif32`, Arduino framework). All library dependencies (`paulstoffregen/OneWire@^2.3.8`, `milesburton/DallasTemperature@^4.0.6`, `marcoschwartz/LiquidCrystal_I2C@^1.1.4`) are managed automatically in `platformio.ini`.
+
+1. **VSCode (PlatformIO IDE extension):** Open this folder in VSCode, then use the bottom status bar icons (**Build**, **Upload**, **Serial Monitor**).
+2. **CLI (PowerShell):**
+   ```powershell
+   $pio = "$env:USERPROFILE\.platformio\penv\Scripts\pio.exe"
+   & $pio run                  # Build firmware
+   & $pio run -t upload        # Build and flash connected ESP32
+   & $pio device monitor       # Open 115200 baud Serial Monitor with exception decoder
+   & $pio check --skip-packages # Run cppcheck static analysis
+   ```
+3. **Project Layout:**
+   - `platformio.ini` — Board, upload/monitor speed (`921600` / `115200`), compiler warnings, and `lib_deps`.
+   - `src/` — `main.cpp` and firmware implementation modules (`storage`, `tz_utils`, `sensors`, `sprayer`, `ui_lcd`, `net_time`).
+   - `include/` — Shared headers (`config.h` and module interfaces).
+   - `tests/` — Host C++17 unit tests (compile with `g++ -std=c++17 -Wall -Wextra -Werror -Iinclude ...`).
 
 ---
 
@@ -78,10 +87,10 @@ Target board: **ESP32 DevKit V1** (safe on both 30-pin and 38-pin variants; all 
 
 ---
 
-## 5. Measured Resource Usage (`esp32:esp32 3.3.7`, Default Partition)
+## 5. Measured Resource Usage (PlatformIO `espressif32 @ 7.0.0`, Default Partition)
 
-- **Flash (Program Storage):** `1,126,568 bytes` (`85%` of `1,310,720 bytes`)
-- **Static RAM (Global Variables):** `51,720 bytes` (`15%` of `327,680 bytes`, leaving `275,960 bytes` free for heap and RTOS stacks)
+- **Flash (Program Storage):** `1,003,521 bytes` (`76.6%` of `1,310,720 bytes`)
+- **Static RAM (Global Variables):** `49,500 bytes` (`15.1%` of `327,680 bytes`, leaving `278,180 bytes` free for heap and RTOS stacks)
 - **RTOS Task Stacks:** `ControlTask` (Core 1, Prio 3) = `4096 B`; `NetworkTask` (Core 0, Prio 1) = `8192 B`
 - **Watchdog:** Hardware Task Watchdog (`esp_task_wdt`, 8s timeout) enrolled on `ControlTask`
 
