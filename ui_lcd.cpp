@@ -489,8 +489,8 @@ void UiController::renderFrame(const SprayerEngine& engine,
     return;
   }
 
-  char r0[24];
-  char r1[24];
+  char r0[48];
+  char r1[48];
   bool blinkHide = ((nowMs - lastEditStepMs_) > 400) && (((nowMs / 400) & 1U) == 1U);
 
   if (screen_ == Screen::HOME) {
