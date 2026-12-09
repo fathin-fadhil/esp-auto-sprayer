@@ -112,6 +112,8 @@ static void testPartialMergesDoNotClobber() {
   SprayerConfig netEdit = makeDefaultConfig();
   strncpy(netEdit.wifiSsid, "NewNet", sizeof(netEdit.wifiSsid) - 1);
   strncpy(netEdit.wifiPass, "newpass", sizeof(netEdit.wifiPass) - 1);
+  strncpy(netEdit.serverUrl, "https://example.vercel.app///", sizeof(netEdit.serverUrl) - 1);
+  strncpy(netEdit.deviceKey, "my-secret-key", sizeof(netEdit.deviceKey) - 1);
   netEdit.wifiSetupSkipped = false;
   netEdit.tzMode = TzMode::AUTO;
   netEdit.tzOffsetSec = 25200;
@@ -121,11 +123,19 @@ static void testPartialMergesDoNotClobber() {
   mergeNetworkFields(merged2, netEdit);
   assert(strcmp(merged2.wifiSsid, "NewNet") == 0);
   assert(strcmp(merged2.wifiPass, "newpass") == 0);
+  assert(strcmp(merged2.serverUrl, "https://example.vercel.app") == 0);
+  assert(strcmp(merged2.deviceKey, "my-secret-key") == 0);
   assert(merged2.tzMode == TzMode::AUTO);
   assert(merged2.tzOffsetSec == 25200);
   assert(merged2.mode == SprayerMode::INTERVAL);
   assert(merged2.intervalDelaySec == 7200);
   assert(merged2.scheduleCount == 2);
+
+  // Subsequent sprayer edit must NOT clobber serverUrl / deviceKey
+  SprayerConfig merged3 = merged2;
+  mergeSprayerFields(merged3, sprayerEdit);
+  assert(strcmp(merged3.serverUrl, "https://example.vercel.app") == 0);
+  assert(strcmp(merged3.deviceKey, "my-secret-key") == 0);
 }
 
 static void testChecksumIgnoresPoisonedPadding() {

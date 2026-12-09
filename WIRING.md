@@ -43,10 +43,11 @@ Target board: **ESP32 DevKit V1** (safe on both 30-pin and 38-pin variants; all 
 
 ## 3. PlatformIO Setup (VSCode & CLI)
 
-This project uses **PlatformIO** targeting `esp32doit-devkit-v1` (`espressif32`, Arduino framework). All library dependencies (`paulstoffregen/OneWire@^2.3.8`, `milesburton/DallasTemperature@^4.0.6`, `marcoschwartz/LiquidCrystal_I2C@^1.1.4`) are managed automatically in `platformio.ini`.
+This project uses **PlatformIO** targeting `esp32doit-devkit-v1` (`espressif32`, Arduino framework, `min_spiffs.csv` partition). All library dependencies (`paulstoffregen/OneWire@^2.3.8`, `milesburton/DallasTemperature@^4.0.6`, `marcoschwartz/LiquidCrystal_I2C@^1.1.4`, `bblanchon/ArduinoJson@^7.2.0`) are managed automatically in `platformio.ini`.
 
-1. **VSCode (PlatformIO IDE extension):** Open this folder in VSCode, then use the bottom status bar icons (**Build**, **Upload**, **Serial Monitor**).
-2. **CLI (PowerShell):**
+1. **Secrets Configuration:** Copy `include/secrets.h.example` to `include/secrets.h` (gitignored) and set `DEFAULT_SERVER_URL` and `DEFAULT_DEVICE_KEY` (can also be overridden anytime from the `AutoSprayer` Captive Portal).
+2. **VSCode (PlatformIO IDE extension):** Open this folder in VSCode, then use the bottom status bar icons (**Build**, **Upload**, **Serial Monitor**).
+3. **CLI (PowerShell):**
    ```powershell
    $pio = "$env:USERPROFILE\.platformio\penv\Scripts\pio.exe"
    & $pio run                  # Build firmware
@@ -54,10 +55,10 @@ This project uses **PlatformIO** targeting `esp32doit-devkit-v1` (`espressif32`,
    & $pio device monitor       # Open 115200 baud Serial Monitor with exception decoder
    & $pio check --skip-packages # Run cppcheck static analysis
    ```
-3. **Project Layout:**
-   - `platformio.ini` — Board, upload/monitor speed (`921600` / `115200`), compiler warnings, and `lib_deps`.
-   - `src/` — `main.cpp` and firmware implementation modules (`storage`, `tz_utils`, `sensors`, `sprayer`, `ui_lcd`, `net_time`).
-   - `include/` — Shared headers (`config.h` and module interfaces).
+4. **Project Layout:**
+   - `platformio.ini` — Board, `min_spiffs.csv` partition, upload/monitor speed (`921600` / `115200`), compiler warnings, and `lib_deps`.
+   - `src/` — `main.cpp` and firmware implementation modules (`storage`, `tz_utils`, `sensors`, `sprayer`, `ui_lcd`, `net_time`, `cloud_sync`).
+   - `include/` — Shared headers (`config.h`, `secrets.h.example`, and module interfaces).
    - `tests/` — Host C++17 unit tests (compile with `g++ -std=c++17 -Wall -Wextra -Werror -Iinclude ...`).
 
 ---
@@ -87,11 +88,11 @@ This project uses **PlatformIO** targeting `esp32doit-devkit-v1` (`espressif32`,
 
 ---
 
-## 5. Measured Resource Usage (PlatformIO `espressif32 @ 7.0.0`, Default Partition)
+## 5. Measured Resource Usage (PlatformIO `espressif32 @ 7.0.0`, `min_spiffs.csv`)
 
-- **Flash (Program Storage):** `1,003,521 bytes` (`76.6%` of `1,310,720 bytes`)
-- **Static RAM (Global Variables):** `49,500 bytes` (`15.1%` of `327,680 bytes`, leaving `278,180 bytes` free for heap and RTOS stacks)
-- **RTOS Task Stacks:** `ControlTask` (Core 1, Prio 3) = `4096 B`; `NetworkTask` (Core 0, Prio 1) = `8192 B`
+- **Flash (Program Storage):** `1,030,745 bytes` (`52.4%` of `1,966,080 bytes`)
+- **Static RAM (Global Variables):** `55,528 bytes` (`16.9%` of `327,680 bytes`, leaving `272,152 bytes` free for heap and RTOS stacks)
+- **RTOS Task Stacks:** `ControlTask` (Core 1, Prio 3) = `4096 B`; `NetworkTask` (Core 0, Prio 1) = `12288 B`
 - **Watchdog:** Hardware Task Watchdog (`esp_task_wdt`, 8s timeout) enrolled on `ControlTask`
 
 ---

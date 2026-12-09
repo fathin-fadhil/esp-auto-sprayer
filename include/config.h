@@ -45,12 +45,12 @@ constexpr uint32_t TZ_RETRY_INTERVAL_MS   = 600000;  // 10 minutes
 constexpr uint32_t DIAG_LOG_INTERVAL_MS   = 60000;
 
 constexpr uint32_t CONTROL_TASK_STACK_BYTES = 4096;
-constexpr uint32_t NETWORK_TASK_STACK_BYTES = 8192;
+constexpr uint32_t NETWORK_TASK_STACK_BYTES = 12288;
 constexpr uint8_t  CONTROL_TASK_PRIO        = 3;
 constexpr uint8_t  NETWORK_TASK_PRIO        = 1;
 constexpr uint32_t WDT_TIMEOUT_SEC          = 8;
 
-constexpr uint8_t  CONFIG_VERSION         = 1;
+constexpr uint8_t  CONFIG_VERSION         = 2;
 constexpr uint8_t  MAX_SCHEDULE_SLOTS     = 4;
 constexpr uint32_t MIN_INTERVAL_DELAY_SEC = 1;
 constexpr uint32_t MAX_INTERVAL_DELAY_SEC = 999UL * 3600UL + 59UL * 60UL + 59UL;  // 3599999
@@ -63,6 +63,17 @@ constexpr int32_t  MIN_TZ_OFFSET_SEC      = -43200;  // UTC-12
 constexpr int32_t  MAX_TZ_OFFSET_SEC      = 50400;   // UTC+14
 
 constexpr const char* AP_SSID             = "AutoSprayer";
+constexpr const char* DEVICE_ID           = "SPRAYER-01";
+constexpr const char* FIRMWARE_VERSION    = "2.0.0";
+
+constexpr uint32_t CLOUD_SYNC_IDLE_MS     = 5000;
+constexpr uint32_t CLOUD_SYNC_ACTIVE_MS   = 2000;
+constexpr uint32_t CLOUD_SYNC_MAX_BACKOFF_MS = 30000;
+constexpr uint32_t CLOUD_HTTP_CONNECT_MS  = 3000;
+constexpr uint32_t CLOUD_HTTP_READ_MS     = 4000;
+constexpr uint8_t  CLOUD_EVENT_QUEUE_MAX  = 16;
+constexpr uint8_t  CLOUD_ACK_QUEUE_MAX    = 16;
+constexpr uint8_t  CLOUD_DEDUP_RING_SIZE  = 8;
 
 // ============================================================================
 // Shared Enums & POD Structs
@@ -96,6 +107,8 @@ struct SprayerConfig {
   bool         wifiSetupSkipped;
   TzMode       tzMode;
   int32_t      tzOffsetSec;
+  char         serverUrl[129];
+  char         deviceKey[65];
   uint32_t     checksum;
 };
 
@@ -130,18 +143,44 @@ struct NetworkState {
   int32_t tzOffsetSec;
 };
 
+enum class HardwareEventType : uint8_t {
+  NONE = 0,
+  AUTO_STARTED,
+  AUTO_FINISHED,
+  MANUAL_STARTED,
+  MANUAL_STOPPED,
+  ABORTED_WATER_LOW,
+  BLOCKED_WATER_LOW,
+  EMERGENCY_STOPPED,
+  LOCAL_CONFIG_CHANGED
+};
+
+struct HardwareEvent {
+  HardwareEventType type;
+  uint64_t          uptimeSec;
+};
+
+struct CommandAck {
+  int32_t id;
+  bool    acked;  // true = ACKED, false = REJECTED
+  char    message[64];
+};
+
 enum class ControlCmdType : uint8_t {
   NONE = 0,
   SET_MANUAL_PUMP,
   SET_MODE,
   APPLY_CONFIG,
+  EMERGENCY_STOP,
   NOTIFY_SETUP_ENDED
 };
 
 struct ControlCommand {
   ControlCmdType type;
+  int32_t        cmdId;    // > 0 when originating from cloud server
   bool           boolArg;
   SprayerMode    modeArg;
+  SprayerConfig  configArg;
 };
 
 enum class NetCmdType : uint8_t {

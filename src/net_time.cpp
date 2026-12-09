@@ -11,6 +11,7 @@
 #include <cstring>
 #include <ctime>
 
+#include "cloud_sync.h"
 #include "storage.h"
 #include "tz_utils.h"
 
@@ -22,10 +23,27 @@ struct ScannedNet {
   bool   open;
 };
 
-static SemaphoreHandle_t sStateMutex  = nullptr;
-static QueueHandle_t     sNetQueue    = nullptr;
-static QueueHandle_t     sCtrlQueue   = nullptr;
-static NetworkState*     sSharedState = nullptr;
+static SemaphoreHandle_t        sStateMutex     = nullptr;
+static QueueHandle_t            sNetQueue       = nullptr;
+static QueueHandle_t            sCtrlQueue      = nullptr;
+static QueueHandle_t            sEventQueue     = nullptr;
+static QueueHandle_t            sAckQueue       = nullptr;
+static NetworkState*            sSharedState    = nullptr;
+static const TelemetrySnapshot* sSharedTel      = nullptr;
+static const SprayerConfig*     sSharedCfg      = nullptr;
+static uint32_t*                sLocalChangeSeq = nullptr;
+
+static CommandDedupRing sDedupRing;
+static HardwareEvent    sPendingEvents[CLOUD_EVENT_QUEUE_MAX];
+static uint8_t          sPendingEventCount = 0;
+static CommandAck       sPendingAcks[CLOUD_ACK_QUEUE_MAX];
+static uint8_t          sPendingAckCount   = 0;
+static uint32_t         sSyncedLocalSeq    = 0;
+static uint32_t         sLastSyncMs        = 0;
+static uint32_t         sNextSyncDelayMs   = CLOUD_SYNC_ACTIVE_MS;
+static uint32_t         sLastRecommendedMs = CLOUD_SYNC_IDLE_MS;
+static uint8_t          sSyncFailCount     = 0;
+static char             sSyncJsonBuf[1536];
 
 static DNSServer   sDnsServer;
 static WebServer   sWebServer(80);
@@ -270,6 +288,12 @@ static void handlePortalRoot() {
   }
   html += F("</select>");
 
+  html += F("<label for=\"srv\">URL Server Dashboard (Opsional)</label><input id=\"srv\" name=\"srv\" maxlength=\"128\" placeholder=\"https://app.vercel.app\" value=\"");
+  appendHtmlEscaped(html, sNetCfg.serverUrl);
+  html += F("\">");
+
+  html += F("<label for=\"key\">Kunci API Perangkat (Opsional)</label><input id=\"key\" name=\"key\" type=\"password\" maxlength=\"64\" placeholder=\"Kosongkan untuk tetap\">");
+
   html += F("<button class=\"btn pri\" type=\"submit\">Simpan &amp; Hubungkan</button></form>");
   html += F("<form method=\"GET\" action=\"/rescan\"><button class=\"btn sec\" type=\"submit\">Scan Ulang Wi-Fi</button></form>");
   html += F("<p class=\"note\">Tekan Tombol 3 (Bawah) pada perangkat untuk keluar tanpa menyimpan.</p>");
@@ -283,7 +307,11 @@ static void handlePortalSave() {
   String ssid = sWebServer.arg("ssid");
   String pass = sWebServer.arg("pass");
   String tz   = sWebServer.arg("tz");
+  String srv  = sWebServer.arg("srv");
+  String key  = sWebServer.arg("key");
   ssid.trim();
+  srv.trim();
+  key.trim();
 
   if (ssid.length() == 0) {
     sWebServer.sendHeader("Location", "/");
@@ -293,6 +321,12 @@ static void handlePortalSave() {
 
   snprintf(sNetCfg.wifiSsid, sizeof(sNetCfg.wifiSsid), "%s", ssid.c_str());
   snprintf(sNetCfg.wifiPass, sizeof(sNetCfg.wifiPass), "%s", pass.c_str());
+  if (srv.length() > 0) {
+    snprintf(sNetCfg.serverUrl, sizeof(sNetCfg.serverUrl), "%s", srv.c_str());
+  }
+  if (key.length() > 0) {
+    snprintf(sNetCfg.deviceKey, sizeof(sNetCfg.deviceKey), "%s", key.c_str());
+  }
   sNetCfg.wifiSetupSkipped = false;
 
   if (tz.equals("auto") || tz.length() == 0) {
@@ -461,11 +495,21 @@ static void exitSetupMode(bool fromSave, bool userSkipped) {
 void netTimeInit(SemaphoreHandle_t stateMutex,
                  QueueHandle_t netCmdQueue,
                  QueueHandle_t ctrlCmdQueue,
-                 NetworkState* sharedNetState) {
-  sStateMutex  = stateMutex;
-  sNetQueue    = netCmdQueue;
-  sCtrlQueue   = ctrlCmdQueue;
-  sSharedState = sharedNetState;
+                 QueueHandle_t eventQueue,
+                 QueueHandle_t ackQueue,
+                 NetworkState* sharedNetState,
+                 const TelemetrySnapshot* sharedTelemetry,
+                 const SprayerConfig* sharedSprayerCfg,
+                 uint32_t* sharedLocalChangeSeq) {
+  sStateMutex     = stateMutex;
+  sNetQueue       = netCmdQueue;
+  sCtrlQueue      = ctrlCmdQueue;
+  sEventQueue     = eventQueue;
+  sAckQueue       = ackQueue;
+  sSharedState    = sharedNetState;
+  sSharedTel      = sharedTelemetry;
+  sSharedCfg      = sharedSprayerCfg;
+  sLocalChangeSeq = sharedLocalChangeSeq;
 
   memset(&sLocalNet, 0, sizeof(sLocalNet));
   storageLoadConfig(sNetCfg);
@@ -473,6 +517,144 @@ void netTimeInit(SemaphoreHandle_t stateMutex,
   sLocalNet.tzOffsetSec = sNetCfg.tzOffsetSec;
   snprintf(sLocalNet.ssid, sizeof(sLocalNet.ssid), "%s", sNetCfg.wifiSsid);
   publishNetState();
+}
+
+static void drainControlQueuesToPending() {
+  if (sEventQueue != nullptr) {
+    HardwareEvent ev{};
+    while (xQueueReceive(sEventQueue, &ev, 0) == pdTRUE) {
+      if (sPendingEventCount < CLOUD_EVENT_QUEUE_MAX) {
+        sPendingEvents[sPendingEventCount++] = ev;
+      } else {
+        // Ring drop oldest when offline for a long time
+        memmove(&sPendingEvents[0], &sPendingEvents[1],
+                sizeof(HardwareEvent) * (CLOUD_EVENT_QUEUE_MAX - 1));
+        sPendingEvents[CLOUD_EVENT_QUEUE_MAX - 1] = ev;
+      }
+    }
+  }
+  if (sAckQueue != nullptr) {
+    CommandAck ak{};
+    while (xQueueReceive(sAckQueue, &ak, 0) == pdTRUE) {
+      if (sPendingAckCount < CLOUD_ACK_QUEUE_MAX) {
+        sPendingAcks[sPendingAckCount++] = ak;
+      } else {
+        memmove(&sPendingAcks[0], &sPendingAcks[1],
+                sizeof(CommandAck) * (CLOUD_ACK_QUEUE_MAX - 1));
+        sPendingAcks[CLOUD_ACK_QUEUE_MAX - 1] = ak;
+      }
+    }
+  }
+}
+
+static void maybeRunCloudSync() {
+  if (sSetupActive || !sWasConnected) return;
+  if (sNetCfg.serverUrl[0] == '\0' || sNetCfg.deviceKey[0] == '\0') return;
+  if (sSharedTel == nullptr || sSharedCfg == nullptr || sStateMutex == nullptr) return;
+
+  drainControlQueuesToPending();
+
+  TelemetrySnapshot telSnap{};
+  SprayerConfig     cfgSnap{};
+  uint32_t          localSeqSnap = 0;
+
+  if (xSemaphoreTake(sStateMutex, pdMS_TO_TICKS(20)) == pdTRUE) {
+    telSnap      = *sSharedTel;
+    cfgSnap      = *sSharedCfg;
+    localSeqSnap = (sLocalChangeSeq != nullptr) ? *sLocalChangeSeq : 0;
+    xSemaphoreGive(sStateMutex);
+  } else {
+    return;
+  }
+
+  uint32_t effectiveDelay = sNextSyncDelayMs;
+  if (sSyncFailCount == 0 && (telSnap.pumpOn || sPendingAckCount > 0)) {
+    if (effectiveDelay > CLOUD_SYNC_ACTIVE_MS) {
+      effectiveDelay = CLOUD_SYNC_ACTIVE_MS;
+    }
+  }
+
+  if (sLastSyncMs != 0 && !hasElapsedMs(millis(), sLastSyncMs, effectiveDelay)) {
+    return;
+  }
+
+  bool localChanged = (localSeqSnap != sSyncedLocalSeq);
+  uint8_t sentEvCount  = sPendingEventCount;
+  uint8_t sentAckCount = sPendingAckCount;
+
+  size_t jsonLen = buildSyncPayloadJson(
+      telSnap, sLocalNet, cfgSnap, localChanged,
+      sPendingEvents, sentEvCount,
+      sPendingAcks, sentAckCount,
+      sSyncJsonBuf, sizeof(sSyncJsonBuf));
+
+  if (jsonLen == 0) {
+    Serial.println("[SYNC] Failed to serialize sync payload");
+    sLastSyncMs = millis();
+    return;
+  }
+
+  CloudSyncResponse resp{};
+  int httpCode = cloudSyncPost(sNetCfg.serverUrl, sNetCfg.deviceKey, sSyncJsonBuf, jsonLen, resp);
+  sLastSyncMs  = millis();
+
+  if (httpCode == 200 && resp.ok) {
+    static bool sEverSynced = false;
+    if (!sEverSynced || sSyncFailCount > 0 || sentEvCount > 0 || sentAckCount > 0 || resp.commandCount > 0) {
+      Serial.printf("[SYNC] OK (200) ev=%u ack=%u cmds=%u next=%lums\n",
+                    static_cast<unsigned>(sentEvCount),
+                    static_cast<unsigned>(sentAckCount),
+                    static_cast<unsigned>(resp.commandCount),
+                    static_cast<unsigned long>(resp.recommendedIntervalMs));
+      sEverSynced = true;
+    }
+    sSyncFailCount     = 0;
+    sLastRecommendedMs = resp.recommendedIntervalMs;
+    sSyncedLocalSeq    = localSeqSnap;
+
+    // Drain only the items that were included in this acknowledged POST
+    if (sentEvCount > 0) {
+      if (sPendingEventCount > sentEvCount) {
+        memmove(&sPendingEvents[0], &sPendingEvents[sentEvCount],
+                sizeof(HardwareEvent) * (sPendingEventCount - sentEvCount));
+        sPendingEventCount -= sentEvCount;
+      } else {
+        sPendingEventCount = 0;
+      }
+    }
+    if (sentAckCount > 0) {
+      if (sPendingAckCount > sentAckCount) {
+        memmove(&sPendingAcks[0], &sPendingAcks[sentAckCount],
+                sizeof(CommandAck) * (sPendingAckCount - sentAckCount));
+        sPendingAckCount -= sentAckCount;
+      } else {
+        sPendingAckCount = 0;
+      }
+    }
+
+    // Dispatch deduplicated commands to ControlTask
+    bool dispatchedAny = false;
+    for (uint8_t i = 0; i < resp.commandCount; ++i) {
+      const ControlCommand& c = resp.commands[i];
+      if (sDedupRing.contains(c.cmdId)) {
+        Serial.printf("[SYNC] Skipping duplicate cmd #%ld\n", static_cast<long>(c.cmdId));
+        continue;
+      }
+      sDedupRing.remember(c.cmdId);
+      if (sCtrlQueue != nullptr && xQueueSend(sCtrlQueue, &c, pdMS_TO_TICKS(20)) == pdTRUE) {
+        dispatchedAny = true;
+        Serial.printf("[SYNC] Dispatched cmd #%ld (type=%u)\n",
+                      static_cast<long>(c.cmdId), static_cast<unsigned>(c.type));
+      }
+    }
+
+    sNextSyncDelayMs = computeNextSyncDelayMs(
+        true, sLastRecommendedMs, telSnap.pumpOn,
+        dispatchedAny || (sPendingAckCount > 0), 0);
+  } else {
+    if (sSyncFailCount < 255) ++sSyncFailCount;
+    sNextSyncDelayMs = computeNextSyncDelayMs(false, sLastRecommendedMs, telSnap.pumpOn, false, sSyncFailCount);
+  }
 }
 
 void netTimeTask(void* pvParameters) {
@@ -579,6 +761,10 @@ void netTimeTask(void* pvParameters) {
     sLocalNet.timeSynced = (tmNow.tm_year > (2016 - 1900));
 
     publishNetState();
+
+    // 5. SCADA cloud sync (adaptive polling + backoff; never runs in Setup Mode)
+    maybeRunCloudSync();
+
     vTaskDelay(pdMS_TO_TICKS(NETWORK_TICK_MS));
   }
 }

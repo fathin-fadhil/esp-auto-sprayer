@@ -3,6 +3,18 @@
 #include <cstddef>
 #include <cstring>
 
+#if __has_include("secrets.h")
+#include "secrets.h"
+#endif
+
+#ifndef DEFAULT_SERVER_URL
+#define DEFAULT_SERVER_URL ""
+#endif
+
+#ifndef DEFAULT_DEVICE_KEY
+#define DEFAULT_DEVICE_KEY ""
+#endif
+
 #ifdef ARDUINO
 #include <Arduino.h>
 #include <Preferences.h>
@@ -35,6 +47,8 @@ uint32_t computeConfigChecksum(const SprayerConfig& cfg) {
   fnvUpdate(hash, &cfg.wifiSetupSkipped, sizeof(cfg.wifiSetupSkipped));
   fnvUpdate(hash, &cfg.tzMode, sizeof(cfg.tzMode));
   fnvUpdate(hash, &cfg.tzOffsetSec, sizeof(cfg.tzOffsetSec));
+  fnvUpdate(hash, cfg.serverUrl, sizeof(cfg.serverUrl));
+  fnvUpdate(hash, cfg.deviceKey, sizeof(cfg.deviceKey));
   return hash;
 }
 
@@ -55,6 +69,8 @@ SprayerConfig makeDefaultConfig() {
   cfg.wifiSetupSkipped  = false;
   cfg.tzMode            = TzMode::AUTO;
   cfg.tzOffsetSec       = DEFAULT_TZ_OFFSET_SEC;
+  strncpy(cfg.serverUrl, DEFAULT_SERVER_URL, sizeof(cfg.serverUrl) - 1);
+  strncpy(cfg.deviceKey, DEFAULT_DEVICE_KEY, sizeof(cfg.deviceKey) - 1);
   cfg.checksum          = computeConfigChecksum(cfg);
   return cfg;
 }
@@ -123,6 +139,20 @@ bool sanitizeConfig(SprayerConfig& cfg) {
     cfg.wifiPass[sizeof(cfg.wifiPass) - 1] = '\0';
     modified = true;
   }
+  if (cfg.serverUrl[sizeof(cfg.serverUrl) - 1] != '\0') {
+    cfg.serverUrl[sizeof(cfg.serverUrl) - 1] = '\0';
+    modified = true;
+  }
+  // Strip trailing slash from serverUrl if present
+  size_t urlLen = strlen(cfg.serverUrl);
+  while (urlLen > 0 && cfg.serverUrl[urlLen - 1] == '/') {
+    cfg.serverUrl[--urlLen] = '\0';
+    modified = true;
+  }
+  if (cfg.deviceKey[sizeof(cfg.deviceKey) - 1] != '\0') {
+    cfg.deviceKey[sizeof(cfg.deviceKey) - 1] = '\0';
+    modified = true;
+  }
 
   uint8_t rawTz = static_cast<uint8_t>(cfg.tzMode);
   if (rawTz > static_cast<uint8_t>(TzMode::MANUAL)) {
@@ -169,6 +199,10 @@ void mergeNetworkFields(SprayerConfig& dst, const SprayerConfig& src) {
   dst.wifiSetupSkipped = src.wifiSetupSkipped;
   dst.tzMode           = src.tzMode;
   dst.tzOffsetSec      = src.tzOffsetSec;
+  memcpy(dst.serverUrl, src.serverUrl, sizeof(dst.serverUrl));
+  memcpy(dst.deviceKey, src.deviceKey, sizeof(dst.deviceKey));
+  dst.serverUrl[sizeof(dst.serverUrl) - 1] = '\0';
+  dst.deviceKey[sizeof(dst.deviceKey) - 1] = '\0';
   sanitizeConfig(dst);
 }
 
@@ -184,6 +218,22 @@ void storageInit() {
   }
 }
 
+// Legacy v1 layout for seamless NVS migration (preserves saved Wi-Fi & schedules)
+struct SprayerConfigV1 {
+  uint8_t      version;
+  SprayerMode  mode;
+  uint32_t     intervalDelaySec;
+  uint16_t     intervalActiveSec;
+  uint8_t      scheduleCount;
+  ScheduleSlot slots[MAX_SCHEDULE_SLOTS];
+  char         wifiSsid[33];
+  char         wifiPass[65];
+  bool         wifiSetupSkipped;
+  TzMode       tzMode;
+  int32_t      tzOffsetSec;
+  uint32_t     checksum;
+};
+
 static bool loadUnlocked(SprayerConfig& outCfg) {
   Preferences prefs;
   if (!prefs.begin(NVS_NAMESPACE, true)) {
@@ -195,15 +245,53 @@ static bool loadUnlocked(SprayerConfig& outCfg) {
   memset(&loaded, 0, sizeof(loaded));
   size_t len = prefs.getBytesLength(NVS_KEY_BLOB);
   bool ok = false;
+  bool migratedFromV1 = false;
+
   if (len == sizeof(SprayerConfig)) {
     size_t readBytes = prefs.getBytes(NVS_KEY_BLOB, &loaded, sizeof(SprayerConfig));
     if (readBytes == sizeof(SprayerConfig) && isConfigStructValid(loaded)) {
+      if (loaded.serverUrl[0] == '\0' && DEFAULT_SERVER_URL[0] != '\0') {
+        strncpy(loaded.serverUrl, DEFAULT_SERVER_URL, sizeof(loaded.serverUrl) - 1);
+      }
+      if (loaded.deviceKey[0] == '\0' && DEFAULT_DEVICE_KEY[0] != '\0') {
+        strncpy(loaded.deviceKey, DEFAULT_DEVICE_KEY, sizeof(loaded.deviceKey) - 1);
+      }
       sanitizeConfig(loaded);
       outCfg = loaded;
       ok = true;
     }
+  } else if (len == sizeof(SprayerConfigV1)) {
+    SprayerConfigV1 oldCfg;
+    memset(&oldCfg, 0, sizeof(oldCfg));
+    size_t readBytes = prefs.getBytes(NVS_KEY_BLOB, &oldCfg, sizeof(SprayerConfigV1));
+    if (readBytes == sizeof(SprayerConfigV1) && oldCfg.version == 1) {
+      loaded = makeDefaultConfig();
+      loaded.mode              = oldCfg.mode;
+      loaded.intervalDelaySec  = oldCfg.intervalDelaySec;
+      loaded.intervalActiveSec = oldCfg.intervalActiveSec;
+      loaded.scheduleCount     = oldCfg.scheduleCount;
+      memcpy(loaded.slots, oldCfg.slots, sizeof(loaded.slots));
+      memcpy(loaded.wifiSsid, oldCfg.wifiSsid, sizeof(loaded.wifiSsid));
+      memcpy(loaded.wifiPass, oldCfg.wifiPass, sizeof(loaded.wifiPass));
+      loaded.wifiSetupSkipped  = oldCfg.wifiSetupSkipped;
+      loaded.tzMode            = oldCfg.tzMode;
+      loaded.tzOffsetSec       = oldCfg.tzOffsetSec;
+      sanitizeConfig(loaded);
+      outCfg         = loaded;
+      ok             = true;
+      migratedFromV1 = true;
+    }
   }
   prefs.end();
+
+  if (migratedFromV1) {
+    Serial.println("[BOOT] Migrated NVS config v1 -> v2 (preserved Wi-Fi & schedules)");
+    Preferences wPrefs;
+    if (wPrefs.begin(NVS_NAMESPACE, false)) {
+      wPrefs.putBytes(NVS_KEY_BLOB, &outCfg, sizeof(SprayerConfig));
+      wPrefs.end();
+    }
+  }
 
   if (!ok) {
     outCfg = makeDefaultConfig();
