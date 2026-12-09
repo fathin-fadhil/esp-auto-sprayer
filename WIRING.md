@@ -92,7 +92,7 @@ This project uses **PlatformIO** targeting `esp32doit-devkit-v1` (`espressif32`,
 
 - **Flash (Program Storage):** `1,030,745 bytes` (`52.4%` of `1,966,080 bytes`)
 - **Static RAM (Global Variables):** `55,528 bytes` (`16.9%` of `327,680 bytes`, leaving `272,152 bytes` free for heap and RTOS stacks)
-- **RTOS Task Stacks:** `ControlTask` (Core 1, Prio 3) = `4096 B`; `NetworkTask` (Core 0, Prio 1) = `12288 B`
+- **RTOS Task Stacks:** `ControlTask` (Core 1, Prio 3) = `6144 B`; `NetworkTask` (Core 0, Prio 1) = `12288 B`
 - **Watchdog:** Hardware Task Watchdog (`esp_task_wdt`, 8s timeout) enrolled on `ControlTask`
 
 ---

@@ -43,6 +43,7 @@ static uint32_t         sLastSyncMs        = 0;
 static uint32_t         sNextSyncDelayMs   = CLOUD_SYNC_ACTIVE_MS;
 static uint32_t         sLastRecommendedMs = CLOUD_SYNC_IDLE_MS;
 static uint8_t          sSyncFailCount     = 0;
+static bool             sLastSyncedPumpOn  = false;
 static char             sSyncJsonBuf[1536];
 
 static DNSServer   sDnsServer;
@@ -422,6 +423,7 @@ static bool connectStaBlocking(uint32_t timeoutMs) {
   Serial.println(sNetCfg.wifiSsid);
 
   WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
   WiFi.setAutoReconnect(true);
   WiFi.begin(sNetCfg.wifiSsid, sNetCfg.wifiPass);
 
@@ -568,8 +570,12 @@ static void maybeRunCloudSync() {
   }
 
   uint32_t effectiveDelay = sNextSyncDelayMs;
-  if (sSyncFailCount == 0 && (telSnap.pumpOn || sPendingAckCount > 0)) {
-    if (effectiveDelay > CLOUD_SYNC_ACTIVE_MS) {
+  if (sSyncFailCount == 0) {
+    bool urgentChange = (sPendingEventCount > 0) || (sPendingAckCount > 0) ||
+                        (telSnap.pumpOn != sLastSyncedPumpOn) || (localSeqSnap != sSyncedLocalSeq);
+    if (urgentChange) {
+      effectiveDelay = 500;  // Push state transitions & ACKs immediately (min 500ms spacing)
+    } else if (telSnap.pumpOn && effectiveDelay > CLOUD_SYNC_ACTIVE_MS) {
       effectiveDelay = CLOUD_SYNC_ACTIVE_MS;
     }
   }
@@ -611,6 +617,7 @@ static void maybeRunCloudSync() {
     sSyncFailCount     = 0;
     sLastRecommendedMs = resp.recommendedIntervalMs;
     sSyncedLocalSeq    = localSeqSnap;
+    sLastSyncedPumpOn  = telSnap.pumpOn;
 
     // Drain only the items that were included in this acknowledged POST
     if (sentEvCount > 0) {
@@ -748,6 +755,7 @@ void netTimeTask(void* pvParameters) {
           hasElapsedMs(millis(), sLastStaAttemptMs, WIFI_RETRY_INTERVAL_MS)) {
         sLastStaAttemptMs = millis();
         WiFi.mode(WIFI_STA);
+        WiFi.setSleep(false);
         WiFi.begin(sNetCfg.wifiSsid, sNetCfg.wifiPass);
         Serial.println("[NET] Background Wi-Fi reconnect attempt...");
       }

@@ -361,6 +361,39 @@ static const char kVercelRootCas[] PROGMEM =
     "emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=\n"
     "-----END CERTIFICATE-----\n";
 
+class BoundedBufferStream : public Stream {
+ public:
+  BoundedBufferStream(char* buf, size_t cap) : buf_(buf), cap_(cap), len_(0) {
+    if (cap_ > 0) buf_[0] = '\0';
+  }
+  int available() override { return 0; }
+  int read() override { return -1; }
+  int peek() override { return -1; }
+  size_t write(uint8_t c) override {
+    if (len_ + 1 < cap_) {
+      buf_[len_++] = static_cast<char>(c);
+      buf_[len_]   = '\0';
+    }
+    return 1;  // Always consume stream bytes so Keep-Alive stays aligned
+  }
+  size_t write(const uint8_t* data, size_t size) override {
+    size_t avail = (len_ + 1 < cap_) ? (cap_ - 1 - len_) : 0;
+    size_t copy  = (size < avail) ? size : avail;
+    if (copy > 0) {
+      memcpy(buf_ + len_, data, copy);
+      len_ += copy;
+      buf_[len_] = '\0';
+    }
+    return size;
+  }
+  size_t length() const { return len_; }
+
+ private:
+  char*  buf_;
+  size_t cap_;
+  size_t len_;
+};
+
 int cloudSyncPost(const char* serverBaseUrl,
                   const char* deviceKey,
                   const char* jsonBody,
@@ -384,69 +417,72 @@ int cloudSyncPost(const char* serverBaseUrl,
     return -101;
   }
 
-  HTTPClient http;
-  http.setConnectTimeout(CLOUD_HTTP_CONNECT_MS);
-  http.setTimeout(CLOUD_HTTP_READ_MS);
-  http.setReuse(false);
+  static WiFiClient       sPlainClient;
+  static WiFiClientSecure sSecureClient;
+  static bool             sTlsConfigured = false;
+  static HTTPClient       sHttp;
 
-  WiFiClient       plainClient;
-  WiFiClientSecure secureClient;
+  sHttp.setConnectTimeout(CLOUD_HTTP_CONNECT_MS);
+  sHttp.setTimeout(CLOUD_HTTP_READ_MS);
+  sHttp.setReuse(true);
+
   bool begun = false;
-
   if (isHttps) {
+    if (!sTlsConfigured) {
 #ifdef CLOUD_SYNC_ALLOW_INSECURE_TLS
-    secureClient.setInsecure();
+      sSecureClient.setInsecure();
 #else
-    secureClient.setCACert(kVercelRootCas);
+      sSecureClient.setCACert(kVercelRootCas);
 #endif
-    begun = http.begin(secureClient, url);
+      sSecureClient.setHandshakeTimeout(10);
+      sTlsConfigured = true;
+    }
+    begun = sHttp.begin(sSecureClient, url);
   } else {
-    begun = http.begin(plainClient, url);
+    begun = sHttp.begin(sPlainClient, url);
   }
 
   if (!begun) {
     return -102;
   }
 
-  http.addHeader("Content-Type", "application/json");
-  http.addHeader("x-device-key", deviceKey);
+  sHttp.addHeader("Content-Type", "application/json");
+  sHttp.addHeader("x-device-key", deviceKey);
 
-  int httpCode = http.POST(reinterpret_cast<uint8_t*>(const_cast<char*>(jsonBody)), jsonLen);
+  uint32_t postStart = millis();
+  int httpCode = sHttp.POST(reinterpret_cast<uint8_t*>(const_cast<char*>(jsonBody)), jsonLen);
 
   if (httpCode == 200) {
     static char sRespBuf[2048];
-    WiFiClient* stream = http.getStreamPtr();
-    size_t total       = 0;
-    uint32_t readStart = millis();
+    BoundedBufferStream writer(sRespBuf, sizeof(sRespBuf));
+    int written = sHttp.writeToStream(&writer);
+    uint32_t elapsed = millis() - postStart;
 
-    while (stream != nullptr && (http.connected() || stream->available() > 0) &&
-           total < sizeof(sRespBuf) - 1 && (millis() - readStart < CLOUD_HTTP_READ_MS)) {
-      int avail = stream->available();
-      if (avail > 0) {
-        size_t toRead = static_cast<size_t>(avail);
-        if (toRead > sizeof(sRespBuf) - 1 - total) {
-          toRead = sizeof(sRespBuf) - 1 - total;
-        }
-        size_t got = stream->readBytes(sRespBuf + total, toRead);
-        total += got;
-      } else {
-        vTaskDelay(pdMS_TO_TICKS(5));
-      }
-    }
-    sRespBuf[total] = '\0';
-
-    if (!parseSyncResponseJson(sRespBuf, outResp)) {
-      Serial.println("[SYNC] HTTP 200 but failed to parse JSON response");
-      http.end();
+    if (written < 0 || !parseSyncResponseJson(sRespBuf, outResp)) {
+      Serial.printf("[SYNC] HTTP 200 (%lums, %uB) parse/stream err=%d\n",
+                    static_cast<unsigned long>(elapsed),
+                    static_cast<unsigned>(writer.length()),
+                    written);
+      sHttp.end();
+      if (isHttps) sSecureClient.stop();
+      else sPlainClient.stop();
       return -103;
     }
   } else if (httpCode > 0) {
-    Serial.printf("[SYNC] HTTP error %d from %s\n", httpCode, url);
+    Serial.printf("[SYNC] HTTP %d (%lums) from %s\n",
+                  httpCode, static_cast<unsigned long>(millis() - postStart), url);
+    sHttp.end();
   } else {
-    Serial.printf("[SYNC] Transport error %d (%s)\n", httpCode, http.errorToString(httpCode).c_str());
+    Serial.printf("[SYNC] Transport error %d (%s, %lums)\n",
+                  httpCode, sHttp.errorToString(httpCode).c_str(),
+                  static_cast<unsigned long>(millis() - postStart));
+    sHttp.end();
+    if (isHttps) sSecureClient.stop();
+    else sPlainClient.stop();
+    return httpCode;
   }
 
-  http.end();
+  sHttp.end();
   return httpCode;
 }
 
