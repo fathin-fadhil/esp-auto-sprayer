@@ -118,7 +118,7 @@ Main Menu
 ├── Atur Jeda       -> Delay (JJJ:MM:DD) -> Active (MM:DD) -> TERSIMPAN!
 ├── Atur Jadwal     -> Slot Count (1-4) -> [Slot i Time (JJ:MM) -> Active (MM:DD)] -> TERSIMPAN!
 ├── Pompa Manual    -> Nyalakan Pompa? / Matikan Pompa? (Ya / Tidak)
-├── Atur Waktu      -> Date (HH/BB/TT) -> Time (JJ:MM) -> TERSIMPAN!
+├── Atur Waktu      -> Sinkron NTP / Atur Manual (HH/BB/TT -> JJ:MM) / < Kembali
 ├── Atur Wi-Fi      -> Enter Setup Mode (AP: AutoSprayer)
 └── < Keluar        -> Return to Home
 ```
@@ -160,15 +160,16 @@ Manual spraying is intentionally menu-only so accidental bumps cannot spray pest
 3. Move cursor to **`Ya`** (`BTN1`/`BTN3`) and press **`BTN2`**.
 4. Manual spray runs until you stop it (via `Pompa Manual`, Emergency Stop, `AIR HABIS`, or the built-in **60-minute safety cap**). When stopped, `Jeda Waktu` resets cleanly to its full delay.
 
-### 4.5 Setting Date & Time Offline (`Atur Waktu`)
-Use this menu to set the clock manually without Wi-Fi/NTP. The time is saved to both the ESP32 and the battery-backed DS1307 RTC (in UTC using your active timezone, default WIB `UTC+7`), so it survives power loss. Whenever Wi-Fi/NTP is available later, NTP automatically keeps the DS1307 drift-corrected.
+### 4.5 Setting Date & Time (`Atur Waktu`)
+On every boot, the ESP32 reads the saved clock from the DS1307 RTC immediately, then automatically syncs with NTP once Wi-Fi connects and re-syncs automatically every **24 hours** while Wi-Fi/internet is available. You can also trigger NTP sync or set the date/time manually anytime:
 1. Open Menu (`BTN2`) → select **`Atur Waktu`**.
-2. **Step 1 — `Tgl: HH/BB/TT` (Date `DD/MM/YY`):**
-   - Adjust Day (`01`–`31`) → `BTN2` → Month (`01`–`12`, auto-clamps Day for shorter months) → `BTN2` → Year (`24`–`37`, auto-clamps Feb 29 on non-leap years) → `BTN2`.
-3. **Step 2 — `Jam: JJ:MM` (24-Hour Time `HH:MM`):**
-   - Adjust Hour (`00`–`23`) → `BTN2` → Minute (`00`–`59`) → `BTN2` to **Save** (`TERSIMPAN!`, seconds set to `00`).
-   - *(If the DS1307 module is disconnected, the live ESP32 clock still updates and the LCD alerts **`JAM OK, RTC ERR`**.)*
-4. **Cancel anytime while editing:** Hold **`BTN2` (Center)** for **1 second** without changing the clock.
+2. Choose an option:
+   - **`Sinkron NTP`** — Requests an immediate NTP sync and updates the DS1307 (`NTP TERSINKRON!`). If Wi-Fi is not connected, displays **`WI-FI TERPUTUS!`** / **`SINKRON BATAL`** and returns to the menu immediately.
+   - **`Atur Manual`** — Set date and time offline with buttons:
+     - **Step 1 — `Tgl: HH/BB/TT`:** Adjust Day (`01`–`31`) → `BTN2` → Month (`01`–`12`, auto-clamps Day) → `BTN2` → Year (`24`–`37`, auto-clamps Feb 29) → `BTN2`.
+     - **Step 2 — `Jam: JJ:MM`:** Adjust Hour (`00`–`23`) → `BTN2` → Minute (`00`–`59`) → `BTN2` to **Save** (`TERSIMPAN!`, seconds set to `00`; shows **`JAM OK, RTC ERR`** if DS1307 is unreachable).
+     - Hold **`BTN2` (Center)** for **1 second** to cancel without changing the clock.
+   - **`< Kembali`** — Return to the Main Menu.
 
 ---
 

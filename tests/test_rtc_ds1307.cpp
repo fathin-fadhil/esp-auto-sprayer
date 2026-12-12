@@ -155,16 +155,17 @@ static void testSyncPolicy() {
   // First sync after boot always writes
   assert(shouldSyncRtcFromNtp(false, 100, 0, true, 1797128040LL, 1797128040LL));
 
-  // Already synced, small drift (< 2s), recent (< 6h) -> skip
+  // Already synced, small drift (< 2s), recent (< 24h) -> skip
   assert(!shouldSyncRtcFromNtp(true, 200, 100, true, 1797128041LL, 1797128040LL));
   assert(!shouldSyncRtcFromNtp(true, 200, 100, true, 1797128039LL, 1797128040LL));
+  assert(!shouldSyncRtcFromNtp(true, 100 + 86399, 100, true, 1797128040LL, 1797128040LL));
 
   // Drift >= 2s (+2 or -2) -> sync
   assert(shouldSyncRtcFromNtp(true, 200, 100, true, 1797128042LL, 1797128040LL));
   assert(shouldSyncRtcFromNtp(true, 200, 100, true, 1797128038LL, 1797128040LL));
 
-  // Period >= 6h (21600s) even with 0 drift -> sync
-  assert(shouldSyncRtcFromNtp(true, 100 + 21600, 100, true, 1797128040LL, 1797128040LL));
+  // Period >= 24h (86400s) even with 0 drift -> sync
+  assert(shouldSyncRtcFromNtp(true, 100 + 86400, 100, true, 1797128040LL, 1797128040LL));
 
   // RTC read failed -> attempt recovery write
   assert(shouldSyncRtcFromNtp(true, 200, 100, false, 1797128040LL, 0));

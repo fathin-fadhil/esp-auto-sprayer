@@ -270,25 +270,10 @@ UiActions UiController::handleButton(const ButtonEvent& ev,
           manualChoice_ = 1;  // Default "Tidak"
           screen_       = Screen::MANUAL_CONFIRM;
           break;
-        case 4: {  // Atur Waktu
-          int yr = (localNow != nullptr) ? (localNow->tm_year + 1900) : 0;
-          if (net.timeSynced && localNow != nullptr &&
-              yr >= static_cast<int>(RTC_MIN_VALID_YEAR) &&
-              yr <= static_cast<int>(RTC_MAX_VALID_YEAR)) {
-            draftTime_.year   = static_cast<uint16_t>(yr);
-            draftTime_.month  = static_cast<uint8_t>(localNow->tm_mon + 1);
-            draftTime_.day    = static_cast<uint8_t>(localNow->tm_mday);
-            draftTime_.hour   = static_cast<uint8_t>(localNow->tm_hour);
-            draftTime_.minute = static_cast<uint8_t>(localNow->tm_min);
-            draftTime_.second = 0;
-          } else {
-            draftTime_ = {2026, 1, 1, 7, 0, 0};
-          }
-          editField_      = 0;
-          lastEditStepMs_ = nowMs;
-          screen_         = Screen::EDIT_TIME_DATE;
+        case 4:  // Atur Waktu
+          screen_     = Screen::TIME_MENU;
+          menuCursor_ = 0;
           break;
-        }
         case 5:  // Atur Wi-Fi
           act.requestEnterSetup = true;
           returnHome(nowMs);
@@ -325,6 +310,59 @@ UiActions UiController::handleButton(const ButtonEvent& ev,
         showToast(LcdText::TOAST_SAVED, "", nowMs, 1000);
       }
       enterMainMenu(nowMs, true);
+    }
+    return act;
+  }
+
+  // --------------------------------------------------------------------------
+  // TIME SUBMENU (0=Sinkron NTP, 1=Atur Manual, 2=< Kembali)
+  // --------------------------------------------------------------------------
+  if (screen_ == Screen::TIME_MENU) {
+    if (ev.id == ButtonId::BOTTOM && ev.type == ButtonEventType::LONG_1S) {
+      menuCursor_ = 4;
+      enterMainMenu(nowMs, false);
+      return act;
+    }
+    if (ev.id == ButtonId::TOP && ev.type == ButtonEventType::SHORT_RELEASE) {
+      menuCursor_ = (menuCursor_ == 0) ? 2 : static_cast<uint8_t>(menuCursor_ - 1);
+      return act;
+    }
+    if (ev.id == ButtonId::BOTTOM && ev.type == ButtonEventType::SHORT_RELEASE) {
+      menuCursor_ = static_cast<uint8_t>((menuCursor_ + 1) % 3);
+      return act;
+    }
+    if (ev.id == ButtonId::CENTER && ev.type == ButtonEventType::SHORT_RELEASE) {
+      if (menuCursor_ == 0) {  // Sinkron NTP
+        menuCursor_ = 4;
+        if (!net.wifiConnected) {
+          showToast(LcdText::TOAST_WIFI_OFF, LcdText::TOAST_SYNC_CANCEL, nowMs, 2000);
+        } else {
+          act.requestNtpSync = true;
+          showToast(LcdText::TOAST_NTP_SYNCING, "", nowMs, 1500);
+        }
+        enterMainMenu(nowMs, false);
+      } else if (menuCursor_ == 1) {  // Atur Manual
+        int yr = (localNow != nullptr) ? (localNow->tm_year + 1900) : 0;
+        if (net.timeSynced && localNow != nullptr &&
+            yr >= static_cast<int>(RTC_MIN_VALID_YEAR) &&
+            yr <= static_cast<int>(RTC_MAX_VALID_YEAR)) {
+          draftTime_.year   = static_cast<uint16_t>(yr);
+          draftTime_.month  = static_cast<uint8_t>(localNow->tm_mon + 1);
+          draftTime_.day    = static_cast<uint8_t>(localNow->tm_mday);
+          draftTime_.hour   = static_cast<uint8_t>(localNow->tm_hour);
+          draftTime_.minute = static_cast<uint8_t>(localNow->tm_min);
+          draftTime_.second = 0;
+        } else {
+          draftTime_ = {2026, 1, 1, 7, 0, 0};
+        }
+        menuCursor_     = 4;
+        editField_      = 0;
+        lastEditStepMs_ = nowMs;
+        screen_         = Screen::EDIT_TIME_DATE;
+      } else {  // < Kembali
+        menuCursor_ = 4;
+        enterMainMenu(nowMs, false);
+      }
     }
     return act;
   }
@@ -769,6 +807,16 @@ void UiController::renderFrame(const SprayerEngine& engine,
         LcdText::MENU_BACK};
     uint32_t elapsed = (nowMs >= lastActivityMs_) ? (nowMs - lastActivityMs_) : 0;
     renderTwoRowMenu(kModeItems, 4, menuCursor_, elapsed, out);
+    return;
+  }
+
+  if (screen_ == Screen::TIME_MENU) {
+    static const char* const kTimeItems[3] = {
+        LcdText::TIME_SYNC_NTP,
+        LcdText::TIME_SET_MANUAL,
+        LcdText::MENU_BACK};
+    uint32_t elapsed = (nowMs >= lastActivityMs_) ? (nowMs - lastActivityMs_) : 0;
+    renderTwoRowMenu(kTimeItems, 3, menuCursor_, elapsed, out);
     return;
   }
 

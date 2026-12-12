@@ -69,7 +69,9 @@ constexpr int32_t  MAX_TZ_OFFSET_SEC      = 50400;   // UTC+14
 
 constexpr uint16_t RTC_MIN_VALID_YEAR          = 2024;
 constexpr uint16_t RTC_MAX_VALID_YEAR          = 2037;  // Safe ceiling for 32-bit time_t (ESP-IDF 4.x)
-constexpr uint64_t RTC_RESYNC_PERIOD_SEC       = 21600;  // 6 hours
+constexpr uint64_t RTC_RESYNC_PERIOD_SEC       = 86400; // 24 hours
+constexpr uint64_t RTC_AUTO_NTP_RETRY_SEC      = 300;   // 5 min retry if 24h auto-sync gets no reply
+constexpr uint32_t NTP_MANUAL_TIMEOUT_MS       = 10000; // 10 s timeout for manual Sinkron NTP
 constexpr int64_t  RTC_DRIFT_SYNC_THRESHOLD_SEC = 2;
 
 constexpr const char* AP_SSID             = "AutoSprayer";
@@ -183,7 +185,8 @@ enum class ControlCmdType : uint8_t {
   APPLY_CONFIG,
   EMERGENCY_STOP,
   NOTIFY_SETUP_ENDED,
-  SYNC_RTC_FROM_SYSTEM
+  SYNC_RTC_FROM_SYSTEM,
+  NOTIFY_NTP_RESULT
 };
 
 struct ControlCommand {
@@ -198,7 +201,8 @@ enum class NetCmdType : uint8_t {
   NONE = 0,
   ENTER_SETUP,
   EXIT_SETUP,
-  RECONNECT_STA
+  RECONNECT_STA,
+  FORCE_NTP_SYNC
 };
 
 struct NetCommand {
@@ -223,8 +227,16 @@ namespace LcdText {
   constexpr const char* MODE_OFF_ITEM    = "Mati";
   constexpr const char* MODE_INT_ITEM    = "Jeda Waktu";
   constexpr const char* MODE_SCH_ITEM    = "Jadwal Harian";
+  constexpr const char* TIME_SYNC_NTP    = "Sinkron NTP";
+  constexpr const char* TIME_SET_MANUAL  = "Atur Manual";
   constexpr const char* TOAST_SAVED      = "TERSIMPAN!";
   constexpr const char* TOAST_RTC_ERR    = "JAM OK, RTC ERR";
+  constexpr const char* TOAST_WIFI_OFF   = "WI-FI TERPUTUS!";
+  constexpr const char* TOAST_SYNC_CANCEL = "SINKRON BATAL";
+  constexpr const char* TOAST_NTP_SYNCING = "SINKRON NTP...";
+  constexpr const char* TOAST_NTP_OK     = "NTP TERSINKRON!";
+  constexpr const char* TOAST_NTP_FAIL   = "GAGAL SINKRON!";
+  constexpr const char* TOAST_CHECK_NET  = "CEK INTERNET";
   constexpr const char* TOAST_WATER_LOW  = "AIR HABIS!";
   constexpr const char* TOAST_PUMP_STOP  = "POMPA DIMATIKAN";
   constexpr const char* TOAST_WIFI_OK    = "TERHUBUNG!";

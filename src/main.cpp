@@ -314,22 +314,34 @@ static void controlTask(void* pvParameters) {
           Serial.println("[CTRL] Remote config applied & saved to NVS");
         }
       } else if (ctrlCmd.type == ControlCmdType::SYNC_RTC_FROM_SYSTEM) {
-        time_t sysEpoch = 0;
+        bool   forceManual = ctrlCmd.boolArg;
+        time_t sysEpoch    = 0;
         time(&sysEpoch);
         if (static_cast<int64_t>(sysEpoch) >= 1704067200LL) {  // >= 2024-01-01 UTC
           int64_t rtcEpoch  = 0;
-          bool    rtcReadOk = rtcHwReadEpoch(rtcEpoch);
-          if (shouldSyncRtcFromNtp(rtcSyncedFromNtp, nowSec, lastRtcNtpSyncSec,
+          bool    rtcReadOk = forceManual ? false : rtcHwReadEpoch(rtcEpoch);
+          if (forceManual ||
+              shouldSyncRtcFromNtp(rtcSyncedFromNtp, nowSec, lastRtcNtpSyncSec,
                                    rtcReadOk, static_cast<int64_t>(sysEpoch), rtcEpoch)) {
             if (rtcHwWriteEpoch(static_cast<int64_t>(sysEpoch))) {
               rtcSyncedFromNtp  = true;
               lastRtcNtpSyncSec = nowSec;
               Serial.printf("[RTC] Synced DS1307 from NTP (epoch=%lld)\n",
                             static_cast<long long>(sysEpoch));
+              if (forceManual) {
+                gUi.showToast(LcdText::TOAST_NTP_OK, "", nowMs, 1800);
+              }
             } else {
               Serial.println("[WARN] Failed to write NTP time to DS1307");
+              if (forceManual) {
+                gUi.showToast(LcdText::TOAST_RTC_ERR, "", nowMs, 2000);
+              }
             }
           }
+        }
+      } else if (ctrlCmd.type == ControlCmdType::NOTIFY_NTP_RESULT) {
+        if (!ctrlCmd.boolArg) {
+          gUi.showToast(LcdText::TOAST_NTP_FAIL, LcdText::TOAST_CHECK_NET, nowMs, 2000);
         }
       }
     }
@@ -388,6 +400,10 @@ static void controlTask(void* pvParameters) {
       }
       if (act.requestEmergencyStop) {
         handleSprayerEvent(gSprayer.emergencyStop(nowSec), nowMs, nowSec);
+      }
+      if (act.requestNtpSync) {
+        NetCommand ncmd{NetCmdType::FORCE_NTP_SYNC};
+        xQueueSend(gNetQueue, &ncmd, pdMS_TO_TICKS(10));
       }
       if (act.requestEnterSetup) {
         setupEnterPending            = true;

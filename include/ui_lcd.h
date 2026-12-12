@@ -24,6 +24,7 @@ struct LcdFrame {
 struct UiActions {
   bool          saveConfig           = false;
   bool          setManualTime        = false;
+  bool          requestNtpSync       = false;
   bool          requestEnterSetup    = false;
   bool          requestExitSetup     = false;
   bool          requestManualStart   = false;
@@ -70,6 +71,7 @@ class UiController {
     EDIT_SCH_COUNT,
     EDIT_SCH_TIME,
     EDIT_SCH_ACTIVE,
+    TIME_MENU,
     EDIT_TIME_DATE,
     EDIT_TIME_CLOCK,
     MANUAL_CONFIRM
