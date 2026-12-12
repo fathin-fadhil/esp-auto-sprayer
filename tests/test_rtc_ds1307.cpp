@@ -22,12 +22,13 @@ static void testDaysInMonthAndValidation() {
   assert(daysInMonth(2026, 0) == 0);
   assert(daysInMonth(2026, 13) == 0);
 
-  // Valid bounds
+  // Valid bounds (capped at 2037 for 32-bit time_t safety on ESP-IDF 4.x)
   assert(isValidDateTime({2024, 2, 29, 23, 59, 59}));
-  assert(isValidDateTime({2099, 12, 31, 0, 0, 0}));
+  assert(isValidDateTime({2037, 12, 31, 23, 59, 59}));
 
-  // Reject out-of-range fields
+  // Reject out-of-range fields (including 2038+ 32-bit time_t overflow)
   assert(!isValidDateTime({2023, 12, 31, 23, 59, 59}));
+  assert(!isValidDateTime({2038, 1, 1, 0, 0, 0}));
   assert(!isValidDateTime({2100, 1, 1, 0, 0, 0}));
   assert(!isValidDateTime({2026, 0, 1, 0, 0, 0}));
   assert(!isValidDateTime({2026, 13, 1, 0, 0, 0}));
@@ -120,6 +121,27 @@ static void testDs1307RegsEncodeDecodeAndFaults() {
   for (int i = 0; i < 7; ++i) badHigh[i] = regs[i];
   badHigh[1] = 0xA0;
   assert(!ds1307DecodeRegs(badHigh, decoded));
+
+  // Reserved-zero MSB glitches in regs 0x02..0x05 must be rejected (EMI guard)
+  uint8_t badRes2[7];
+  for (int i = 0; i < 7; ++i) badRes2[i] = regs[i];
+  badRes2[2] |= 0x80;  // bit 7 reserved zero in hours reg
+  assert(!ds1307DecodeRegs(badRes2, decoded));
+
+  uint8_t badRes3[7];
+  for (int i = 0; i < 7; ++i) badRes3[i] = regs[i];
+  badRes3[3] |= 0x08;  // bits 7..3 reserved zero in dow reg
+  assert(!ds1307DecodeRegs(badRes3, decoded));
+
+  uint8_t badRes4[7];
+  for (int i = 0; i < 7; ++i) badRes4[i] = regs[i];
+  badRes4[4] |= 0x40;  // bits 7..6 reserved zero in day reg
+  assert(!ds1307DecodeRegs(badRes4, decoded));
+
+  uint8_t badRes5[7];
+  for (int i = 0; i < 7; ++i) badRes5[i] = regs[i];
+  badRes5[5] |= 0x20;  // bits 7..5 reserved zero in month reg
+  assert(!ds1307DecodeRegs(badRes5, decoded));
 
   // Invalid calendar date 2026-02-29 must be rejected
   uint8_t badLeap[7] = {0x00, 0x00, 0x00, 0x01, 0x29, 0x02, 0x26};

@@ -108,15 +108,18 @@ bool ds1307EncodeRegs(const RtcDateTime& utc, uint8_t outRegs[7]) {
 bool ds1307DecodeRegs(const uint8_t regs[7], RtcDateTime& outUtc) {
   if (regs == nullptr) return false;
   if ((regs[0] & 0x80U) != 0U) return false;  // CH=1: clock halted / uninitialized
-  if ((regs[2] & 0x40U) != 0U) return false;  // Reject 12-hour mode (we always write 24h)
+  if ((regs[2] & 0xC0U) != 0U) return false;  // Reject bit 7 reserved!=0 or bit 6 12h mode
+  if ((regs[3] & 0xF8U) != 0U) return false;  // Reject reserved bits in day-of-week reg
+  if ((regs[4] & 0xC0U) != 0U) return false;  // Reject reserved bits in day reg
+  if ((regs[5] & 0xE0U) != 0U) return false;  // Reject reserved bits in month reg
 
   uint8_t sec = 0, min = 0, hr = 0, dow = 0, day = 0, mon = 0, yr = 0;
-  if (!fromBcd(static_cast<uint8_t>(regs[0] & 0x7FU), sec)) return false;
+  if (!fromBcd(regs[0], sec)) return false;
   if (!fromBcd(regs[1], min)) return false;
-  if (!fromBcd(static_cast<uint8_t>(regs[2] & 0x3FU), hr)) return false;
-  if (!fromBcd(static_cast<uint8_t>(regs[3] & 0x07U), dow)) return false;
-  if (!fromBcd(static_cast<uint8_t>(regs[4] & 0x3FU), day)) return false;
-  if (!fromBcd(static_cast<uint8_t>(regs[5] & 0x1FU), mon)) return false;
+  if (!fromBcd(regs[2], hr)) return false;
+  if (!fromBcd(regs[3], dow)) return false;
+  if (!fromBcd(regs[4], day)) return false;
+  if (!fromBcd(regs[5], mon)) return false;
   if (!fromBcd(regs[6], yr)) return false;
   if (dow < 1U || dow > 7U) return false;
 

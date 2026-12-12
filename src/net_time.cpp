@@ -359,6 +359,10 @@ static void handlePortalSave() {
 
   storageUpdateNetworkConfig(sNetCfg);
   sNtpConfigured = false;
+  char posixTz[24];
+  buildPosixTzFromOffsetSec(sNetCfg.tzOffsetSec, posixTz, sizeof(posixTz));
+  setenv("TZ", posixTz, 1);
+  tzset();
   formatTzShortLabel(sNetCfg.tzOffsetSec, sLocalNet.tzLabel, sizeof(sLocalNet.tzLabel));
   sLocalNet.tzOffsetSec = sNetCfg.tzOffsetSec;
   publishNetState();

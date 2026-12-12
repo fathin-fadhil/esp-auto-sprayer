@@ -164,7 +164,7 @@ Manual spraying is intentionally menu-only so accidental bumps cannot spray pest
 Use this menu to set the clock manually without Wi-Fi/NTP. The time is saved to both the ESP32 and the battery-backed DS1307 RTC (in UTC using your active timezone, default WIB `UTC+7`), so it survives power loss. Whenever Wi-Fi/NTP is available later, NTP automatically keeps the DS1307 drift-corrected.
 1. Open Menu (`BTN2`) → select **`Atur Waktu`**.
 2. **Step 1 — `Tgl: HH/BB/TT` (Date `DD/MM/YY`):**
-   - Adjust Day (`01`–`31`) → `BTN2` → Month (`01`–`12`, auto-clamps Day for shorter months) → `BTN2` → Year (`24`–`99`, auto-clamps Feb 29 on non-leap years) → `BTN2`.
+   - Adjust Day (`01`–`31`) → `BTN2` → Month (`01`–`12`, auto-clamps Day for shorter months) → `BTN2` → Year (`24`–`37`, auto-clamps Feb 29 on non-leap years) → `BTN2`.
 3. **Step 2 — `Jam: JJ:MM` (24-Hour Time `HH:MM`):**
    - Adjust Hour (`00`–`23`) → `BTN2` → Minute (`00`–`59`) → `BTN2` to **Save** (`TERSIMPAN!`, seconds set to `00`).
    - *(If the DS1307 module is disconnected, the live ESP32 clock still updates and the LCD alerts **`JAM OK, RTC ERR`**.)*

@@ -68,7 +68,7 @@ constexpr int32_t  MIN_TZ_OFFSET_SEC      = -43200;  // UTC-12
 constexpr int32_t  MAX_TZ_OFFSET_SEC      = 50400;   // UTC+14
 
 constexpr uint16_t RTC_MIN_VALID_YEAR          = 2024;
-constexpr uint16_t RTC_MAX_VALID_YEAR          = 2099;
+constexpr uint16_t RTC_MAX_VALID_YEAR          = 2037;  // Safe ceiling for 32-bit time_t (ESP-IDF 4.x)
 constexpr uint64_t RTC_RESYNC_PERIOD_SEC       = 21600;  // 6 hours
 constexpr int64_t  RTC_DRIFT_SYNC_THRESHOLD_SEC = 2;
 

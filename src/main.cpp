@@ -365,6 +365,7 @@ static void controlTask(void* pvParameters) {
       }
       if (act.setManualTime) {
         int32_t tzOff = (net.tzLabel[0] != '\0') ? net.tzOffsetSec : gSprayer.getConfig().tzOffsetSec;
+        applySystemPosixTz(tzOff);
         int64_t utcEpoch = civilToUnixEpoch(act.manualLocalTime) - static_cast<int64_t>(tzOff);
         setSystemEpochUtc(utcEpoch);
         time(&epochNow);
