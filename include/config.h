@@ -8,6 +8,11 @@
 // ============================================================================
 constexpr uint8_t LCD_SDA_PIN      = 21;
 constexpr uint8_t LCD_SCL_PIN      = 22;
+constexpr uint8_t RTC_SDA_PIN      = 18;
+constexpr uint8_t RTC_SCL_PIN      = 19;
+constexpr uint8_t RTC_I2C_ADDR     = 0x68;
+constexpr uint32_t RTC_I2C_FREQ_HZ = 25000;
+constexpr uint16_t RTC_I2C_TIMEOUT_MS = 50;
 constexpr uint8_t ONE_WIRE_BUS_PIN = 4;
 constexpr uint8_t FLOAT_SWITCH_PIN = 16;
 constexpr uint8_t RELAY_PIN        = 27;
@@ -61,6 +66,13 @@ constexpr uint32_t MANUAL_MAX_SEC         = 3600;             // 60m safety cap
 constexpr int32_t  DEFAULT_TZ_OFFSET_SEC  = 25200;   // Indonesia WIB (UTC+7)
 constexpr int32_t  MIN_TZ_OFFSET_SEC      = -43200;  // UTC-12
 constexpr int32_t  MAX_TZ_OFFSET_SEC      = 50400;   // UTC+14
+
+constexpr uint16_t RTC_MIN_VALID_YEAR          = 2024;
+constexpr uint16_t RTC_MAX_VALID_YEAR          = 2037;  // Safe ceiling for 32-bit time_t (ESP-IDF 4.x)
+constexpr uint64_t RTC_RESYNC_PERIOD_SEC       = 86400; // 24 hours
+constexpr uint64_t RTC_AUTO_NTP_RETRY_SEC      = 300;   // 5 min retry if 24h auto-sync gets no reply
+constexpr uint32_t NTP_MANUAL_TIMEOUT_MS       = 10000; // 10 s timeout for manual Sinkron NTP
+constexpr int64_t  RTC_DRIFT_SYNC_THRESHOLD_SEC = 2;
 
 constexpr const char* AP_SSID             = "AutoSprayer";
 constexpr const char* DEVICE_ID           = "SPRAYER-01";
@@ -172,7 +184,9 @@ enum class ControlCmdType : uint8_t {
   SET_MODE,
   APPLY_CONFIG,
   EMERGENCY_STOP,
-  NOTIFY_SETUP_ENDED
+  NOTIFY_SETUP_ENDED,
+  SYNC_RTC_FROM_SYSTEM,
+  NOTIFY_NTP_RESULT
 };
 
 struct ControlCommand {
@@ -187,7 +201,8 @@ enum class NetCmdType : uint8_t {
   NONE = 0,
   ENTER_SETUP,
   EXIT_SETUP,
-  RECONNECT_STA
+  RECONNECT_STA,
+  FORCE_NTP_SYNC
 };
 
 struct NetCommand {
@@ -199,19 +214,29 @@ struct NetCommand {
 // ============================================================================
 namespace LcdText {
   constexpr const char* WATER_LOW_ALERT  = "!  AIR HABIS  ! ";
-  constexpr const char* WAIT_NTP         = "TUNGGU JAM NTP..";
+  constexpr const char* WAIT_NTP         = "ATUR WAKTU / NTP";
   constexpr const char* MODE_OFF_HOME    = "MODE: MATI      ";
   constexpr const char* MENU_MODE        = "Mode Operasi";
   constexpr const char* MENU_INTERVAL    = "Atur Jeda";
   constexpr const char* MENU_SCHEDULE    = "Atur Jadwal";
   constexpr const char* MENU_MANUAL      = "Pompa Manual";
+  constexpr const char* MENU_TIME        = "Atur Waktu";
   constexpr const char* MENU_WIFI        = "Atur Wi-Fi";
   constexpr const char* MENU_EXIT        = "< Keluar";
   constexpr const char* MENU_BACK        = "< Kembali";
   constexpr const char* MODE_OFF_ITEM    = "Mati";
   constexpr const char* MODE_INT_ITEM    = "Jeda Waktu";
   constexpr const char* MODE_SCH_ITEM    = "Jadwal Harian";
+  constexpr const char* TIME_SYNC_NTP    = "Sinkron NTP";
+  constexpr const char* TIME_SET_MANUAL  = "Atur Manual";
   constexpr const char* TOAST_SAVED      = "TERSIMPAN!";
+  constexpr const char* TOAST_RTC_ERR    = "JAM OK, RTC ERR";
+  constexpr const char* TOAST_WIFI_OFF   = "WI-FI TERPUTUS!";
+  constexpr const char* TOAST_SYNC_CANCEL = "SINKRON BATAL";
+  constexpr const char* TOAST_NTP_SYNCING = "SINKRON NTP...";
+  constexpr const char* TOAST_NTP_OK     = "NTP TERSINKRON!";
+  constexpr const char* TOAST_NTP_FAIL   = "GAGAL SINKRON!";
+  constexpr const char* TOAST_CHECK_NET  = "CEK INTERNET";
   constexpr const char* TOAST_WATER_LOW  = "AIR HABIS!";
   constexpr const char* TOAST_PUMP_STOP  = "POMPA DIMATIKAN";
   constexpr const char* TOAST_WIFI_OK    = "TERHUBUNG!";

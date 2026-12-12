@@ -7,6 +7,13 @@
 #include <HTTPClient.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <esp_idf_version.h>
+#include <esp_timer.h>
+#if __has_include(<esp_sntp.h>)
+#include <esp_sntp.h>
+#else
+#include <sntp.h>
+#endif
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -60,6 +67,13 @@ static bool     sSaveRequested      = false;
 static bool     sRescanRequested    = false;
 
 static bool     sNtpConfigured      = false;
+static bool     sSntpCbRegistered   = false;
+static volatile bool sSntpSyncedPending = false;
+static bool     sHasNtpSyncedThisBoot = false;
+static uint64_t sLastNtpSyncUptimeSec = 0;
+static uint64_t sLastAutoNtpAttemptSec = 0;
+static bool     sManualNtpPending   = false;
+static uint32_t sManualNtpStartMs   = 0;
 static bool     sTzDetectedThisBoot = false;
 static bool     sTzRetryScheduled   = false;
 static uint32_t sTzLastAttemptMs    = 0;
@@ -107,6 +121,18 @@ h2{color:#1f6f43}</style></head><body><div class="card">
 
 static bool hasElapsedMs(uint32_t nowMs, uint32_t startMs, uint32_t durationMs) {
   return static_cast<int32_t>(nowMs - startMs) >= static_cast<int32_t>(durationMs);
+}
+
+static uint64_t netMonotonicSec() {
+  return static_cast<uint64_t>(esp_timer_get_time() / 1000000ULL);
+}
+
+static void notifyControlNtpResult(bool ok) {
+  if (sCtrlQueue == nullptr) return;
+  ControlCommand cmd{};
+  cmd.type    = ControlCmdType::NOTIFY_NTP_RESULT;
+  cmd.boolArg = ok;
+  xQueueSend(sCtrlQueue, &cmd, pdMS_TO_TICKS(20));
 }
 
 static void publishNetState() {
@@ -176,11 +202,21 @@ static void scanNetworksSta() {
   Serial.println(sScannedCount);
 }
 
+static void onSntpTimeSynced(struct timeval* tv) {
+  (void)tv;
+  sSntpSyncedPending = true;
+}
+
 static void applyNtpWithCurrentTz() {
   char posixTz[24];
   buildPosixTzFromOffsetSec(sNetCfg.tzOffsetSec, posixTz, sizeof(posixTz));
   formatTzShortLabel(sNetCfg.tzOffsetSec, sLocalNet.tzLabel, sizeof(sLocalNet.tzLabel));
   sLocalNet.tzOffsetSec = sNetCfg.tzOffsetSec;
+
+  if (!sSntpCbRegistered) {
+    sntp_set_time_sync_notification_cb(onSntpTimeSynced);
+    sSntpCbRegistered = true;
+  }
 
   configTzTime(posixTz, "pool.ntp.org", "time.google.com", "id.pool.ntp.org");
   sNtpConfigured = true;
@@ -341,6 +377,10 @@ static void handlePortalSave() {
 
   storageUpdateNetworkConfig(sNetCfg);
   sNtpConfigured = false;
+  char posixTz[24];
+  buildPosixTzFromOffsetSec(sNetCfg.tzOffsetSec, posixTz, sizeof(posixTz));
+  setenv("TZ", posixTz, 1);
+  tzset();
   formatTzShortLabel(sNetCfg.tzOffsetSec, sLocalNet.tzLabel, sizeof(sLocalNet.tzLabel));
   sLocalNet.tzOffsetSec = sNetCfg.tzOffsetSec;
   publishNetState();
@@ -518,6 +558,13 @@ void netTimeInit(SemaphoreHandle_t stateMutex,
   formatTzShortLabel(sNetCfg.tzOffsetSec, sLocalNet.tzLabel, sizeof(sLocalNet.tzLabel));
   sLocalNet.tzOffsetSec = sNetCfg.tzOffsetSec;
   snprintf(sLocalNet.ssid, sizeof(sLocalNet.ssid), "%s", sNetCfg.wifiSsid);
+
+  time_t epochNow = 0;
+  struct tm tmNow{};
+  time(&epochNow);
+  localtime_r(&epochNow, &tmNow);
+  sLocalNet.timeSynced = (tmNow.tm_year > (2016 - 1900));
+
   publishNetState();
 }
 
@@ -685,6 +732,16 @@ void netTimeTask(void* pvParameters) {
       } else if (cmd.type == NetCmdType::RECONNECT_STA && !sSetupActive) {
         storageLoadConfig(sNetCfg);
         connectStaBlocking(WIFI_CONNECT_TIMEOUT_MS);
+      } else if (cmd.type == NetCmdType::FORCE_NTP_SYNC && !sSetupActive) {
+        if (WiFi.status() == WL_CONNECTED) {
+          sSntpSyncedPending = false;
+          sManualNtpPending  = true;
+          sManualNtpStartMs  = millis();
+          Serial.println("[NET] Manual NTP sync requested");
+          applyNtpWithCurrentTz();
+        } else {
+          notifyControlNtpResult(false);
+        }
       }
     }
 
@@ -721,6 +778,11 @@ void netTimeTask(void* pvParameters) {
     // 3. Normal STA background maintenance
     bool connectedNow = (WiFi.status() == WL_CONNECTED);
     if (connectedNow) {
+      uint64_t nowUpSec = netMonotonicSec();
+      bool ntpDue = !sHasNtpSyncedThisBoot ||
+                    (nowUpSec >= sLastNtpSyncUptimeSec &&
+                     (nowUpSec - sLastNtpSyncUptimeSec) >= RTC_RESYNC_PERIOD_SEC);
+
       if (!sWasConnected) {
         sWasConnected             = true;
         sLocalNet.wifiConnected   = true;
@@ -729,7 +791,8 @@ void netTimeTask(void* pvParameters) {
         snprintf(sLocalNet.ipStr, sizeof(sLocalNet.ipStr), "%s", ip.c_str());
         Serial.print("[NET] Wi-Fi reconnected, IP: ");
         Serial.println(sLocalNet.ipStr);
-        if (!sNtpConfigured) {
+        if (!sNtpConfigured || ntpDue) {
+          sLastAutoNtpAttemptSec = nowUpSec;
           applyNtpWithCurrentTz();
         }
         if (sNetCfg.tzMode == TzMode::AUTO && !sTzDetectedThisBoot) {
@@ -742,6 +805,16 @@ void netTimeTask(void* pvParameters) {
           hasElapsedMs(millis(), sTzLastAttemptMs, TZ_RETRY_INTERVAL_MS)) {
         sTzRetryScheduled = false;
         detectTimezoneViaIpApi();
+      }
+
+      // 24-hour periodic auto-NTP sync (and 5-min retry while connected if overdue sync had no internet)
+      if (ntpDue && !sManualNtpPending &&
+          (sLastAutoNtpAttemptSec == 0 ||
+           (nowUpSec >= sLastAutoNtpAttemptSec &&
+            (nowUpSec - sLastAutoNtpAttemptSec) >= RTC_AUTO_NTP_RETRY_SEC))) {
+        sLastAutoNtpAttemptSec = nowUpSec;
+        Serial.println("[NET] Auto-NTP sync due; triggering sync");
+        applyNtpWithCurrentTz();
       }
     } else {
       if (sWasConnected) {
@@ -761,7 +834,27 @@ void netTimeTask(void* pvParameters) {
       }
     }
 
-    // 4. Non-blocking NTP wall-clock sync check
+    // 4. Non-blocking NTP wall-clock sync check & RTC sync handoff
+    if (sSntpSyncedPending) {
+      sSntpSyncedPending     = false;
+      sHasNtpSyncedThisBoot  = true;
+      sLastNtpSyncUptimeSec  = netMonotonicSec();
+      sLastAutoNtpAttemptSec = sLastNtpSyncUptimeSec;
+      bool wasManual         = sManualNtpPending;
+      sManualNtpPending      = false;
+      if (sCtrlQueue != nullptr) {
+        ControlCommand syncCmd{};
+        syncCmd.type    = ControlCmdType::SYNC_RTC_FROM_SYSTEM;
+        syncCmd.boolArg = wasManual;
+        xQueueSend(sCtrlQueue, &syncCmd, pdMS_TO_TICKS(10));
+      }
+    } else if (sManualNtpPending &&
+               hasElapsedMs(millis(), sManualNtpStartMs, NTP_MANUAL_TIMEOUT_MS)) {
+      sManualNtpPending = false;
+      Serial.println("[NET] Manual NTP sync timed out (no internet)");
+      notifyControlNtpResult(false);
+    }
+
     time_t epochNow = 0;
     struct tm tmNow{};
     time(&epochNow);

@@ -47,7 +47,7 @@ Row 1:  JEDA  012:34:56
 - **`28.5C`** — Water/tank temperature from DS18B20 (`--.-C` on boot, `T:ERR` if probe is disconnected).
 - **`[drop]OK` / `[drop]!!`** — Water-level float switch (`OK` = sufficient water, `!!` = water low / `AIR HABIS`).
 - **`[wifi]` / `[x]`** — Wi-Fi connected icon vs offline `x` icon.
-- **`14:32` / `--:--`** — Current local 24-hour clock (shows `--:--` until NTP time syncs over Wi-Fi).
+- **`14:32` / `--:--`** — Current local 24-hour clock (seeded from the DS1307 RTC on boot, auto-synced via Wi-Fi NTP when online, or set offline via **Menu → `Atur Waktu`**).
 
 **Row 1 live status:**
 
@@ -56,7 +56,7 @@ Row 1:  JEDA  012:34:56
 | `MODE: MATI` | Automatic spraying is OFF (idle). |
 | `JEDA  012:34:56` | **Interval Mode:** countdown remaining (`HHH:MM:SS`) until next spray. |
 | `J1>07:00  05:00` | **Daily Schedule Mode:** next upcoming slot (`J1`–`J4`), start time (`HH:MM`), and its spray duration (`MM:SS`). |
-| `TUNGGU JAM NTP..` | **Daily Schedule Mode** is selected, waiting for Wi-Fi internet to sync the clock. |
+| `ATUR WAKTU / NTP` | **Daily Schedule Mode** is selected, waiting for clock time (set via **Menu → `Atur Waktu`** or connect Wi-Fi for NTP). |
 | `[spray]SEMPROT  04:23` | **Auto-spraying now:** remaining spray time (`MM:SS`). |
 | `[spray]MANUAL   01:12` | **Manual spray active:** elapsed spray time (`MM:SS`, auto-stops at `60:00`). |
 | `!  AIR HABIS  !` | **Low-water lockout:** alternates every 2 seconds with Row 1 status while tank is low. |
@@ -118,6 +118,7 @@ Main Menu
 ├── Atur Jeda       -> Delay (JJJ:MM:DD) -> Active (MM:DD) -> TERSIMPAN!
 ├── Atur Jadwal     -> Slot Count (1-4) -> [Slot i Time (JJ:MM) -> Active (MM:DD)] -> TERSIMPAN!
 ├── Pompa Manual    -> Nyalakan Pompa? / Matikan Pompa? (Ya / Tidak)
+├── Atur Waktu      -> Sinkron NTP / Atur Manual (HH/BB/TT -> JJ:MM) / < Kembali
 ├── Atur Wi-Fi      -> Enter Setup Mode (AP: AutoSprayer)
 └── < Keluar        -> Return to Home
 ```
@@ -127,7 +128,7 @@ Main Menu
 2. Choose one mode with `BTN1`/`BTN3` and confirm with `BTN2`:
    - **`Mati`** (`OFF`) — No automatic spraying.
    - **`Jeda Waktu`** (`INTERVAL`) — Repeats: wait Delay → spray Active Duration → restart Delay. Works **100% offline** (no Wi-Fi/NTP needed).
-   - **`Jadwal Harian`** (`SCHEDULE`) — Sprays at 1–4 fixed daily times. Requires NTP clock sync over Wi-Fi after boot.
+   - **`Jadwal Harian`** (`SCHEDULE`) — Sprays at 1–4 fixed daily times. Uses the battery-backed DS1307 RTC offline (set via `Atur Waktu` or previously synced by Wi-Fi NTP).
 3. LCD flashes **`TERSIMPAN!`**. Settings survive power loss.
 
 ### 4.2 Configuring Interval Mode (`Atur Jeda`)
@@ -158,6 +159,17 @@ Manual spraying is intentionally menu-only so accidental bumps cannot spray pest
 2. LCD asks **`Nyalakan Pompa?`** (or **`Matikan Pompa?`** if already running), defaulting safely to **`Tidak`**.
 3. Move cursor to **`Ya`** (`BTN1`/`BTN3`) and press **`BTN2`**.
 4. Manual spray runs until you stop it (via `Pompa Manual`, Emergency Stop, `AIR HABIS`, or the built-in **60-minute safety cap**). When stopped, `Jeda Waktu` resets cleanly to its full delay.
+
+### 4.5 Setting Date & Time (`Atur Waktu`)
+On every boot, the ESP32 reads the saved clock from the DS1307 RTC immediately, then automatically syncs with NTP once Wi-Fi connects and re-syncs automatically every **24 hours** while Wi-Fi/internet is available. You can also trigger NTP sync or set the date/time manually anytime:
+1. Open Menu (`BTN2`) → select **`Atur Waktu`**.
+2. Choose an option:
+   - **`Sinkron NTP`** — Requests an immediate NTP sync and updates the DS1307 (`NTP TERSINKRON!`). If Wi-Fi is not connected, displays **`WI-FI TERPUTUS!`** / **`SINKRON BATAL`** and returns to the menu immediately.
+   - **`Atur Manual`** — Set date and time offline with buttons:
+     - **Step 1 — `Tgl: HH/BB/TT`:** Adjust Day (`01`–`31`) → `BTN2` → Month (`01`–`12`, auto-clamps Day) → `BTN2` → Year (`24`–`37`, auto-clamps Feb 29) → `BTN2`.
+     - **Step 2 — `Jam: JJ:MM`:** Adjust Hour (`00`–`23`) → `BTN2` → Minute (`00`–`59`) → `BTN2` to **Save** (`TERSIMPAN!`, seconds set to `00`; shows **`JAM OK, RTC ERR`** if DS1307 is unreachable).
+     - Hold **`BTN2` (Center)** for **1 second** to cancel without changing the clock.
+   - **`< Kembali`** — Return to the Main Menu.
 
 ---
 

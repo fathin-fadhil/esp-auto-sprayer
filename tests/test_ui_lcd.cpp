@@ -271,12 +271,187 @@ static void testOverflowingTextScrollsRight() {
   assert(strcmp(f.row1, "PestisidaUtama01") == 0);
 }
 
+static void testManualTimeEditorPrefillClampCancelAndSave() {
+  SprayerConfig cfg = makeDefaultConfig();
+  SprayerEngine eng;
+  eng.init(cfg, 100);
+
+  NetworkState net{};
+  net.timeSynced = true;
+  strcpy(net.tzLabel, "WIB+07");
+
+  UiController ui;
+  ui.init(0);
+
+  ButtonEvent upPress{ButtonId::TOP, ButtonEventType::PRESS, 1};
+  ButtonEvent dnPress{ButtonId::BOTTOM, ButtonEventType::PRESS, 1};
+  ButtonEvent dnClick{ButtonId::BOTTOM, ButtonEventType::SHORT_RELEASE, 1};
+  ButtonEvent okClick{ButtonId::CENTER, ButtonEventType::SHORT_RELEASE, 1};
+  ButtonEvent okLong{ButtonId::CENTER, ButtonEventType::LONG_1S, 1};
+
+  struct tm jan31 = makeTm(2026, 1, 31, 14, 32);
+  TelemetrySnapshot tel = eng.buildTelemetry(28.5f, true, true, false, 100, 1769844720, true, &jan31);
+  LcdFrame f{};
+
+  // Open Main Menu -> 4x down lands on Atur Waktu -> enter Time Submenu -> select Atur Manual
+  ui.handleButton(okClick, eng, net, false, 100, &jan31);
+  ui.handleButton(dnClick, eng, net, false, 200, &jan31);
+  ui.handleButton(dnClick, eng, net, false, 300, &jan31);
+  ui.handleButton(dnClick, eng, net, false, 400, &jan31);
+  ui.handleButton(dnClick, eng, net, false, 500, &jan31);
+  ui.renderFrame(eng, tel, net, &jan31, 500, f);
+  assertFrame16(f);
+  assert(strstr(f.row0, "Atur Waktu") != nullptr);
+
+  // Enter Time Submenu: Row 0 = Sinkron NTP, Row 1 = Atur Manual
+  ui.handleButton(okClick, eng, net, false, 550, &jan31);
+  ui.renderFrame(eng, tel, net, &jan31, 550, f);
+  assertFrame16(f);
+  assert(strstr(f.row0, "Sinkron NTP") != nullptr);
+  assert(strstr(f.row1, "Atur Manual") != nullptr);
+
+  // Move down to Atur Manual -> enter EDIT_TIME_DATE
+  ui.handleButton(dnClick, eng, net, false, 575, &jan31);
+  ui.handleButton(okClick, eng, net, false, 600, &jan31);
+  assert(ui.isNumericEditActive());
+  ui.renderFrame(eng, tel, net, &jan31, 600, f);
+  assertFrame16(f);
+  assert(strstr(f.row0, "Tgl: HH/BB/TT") != nullptr);
+  assert(strstr(f.row1, "31/01/26") != nullptr);
+
+  // Advance DD -> MM, increment MM 01 -> 02: day must clamp 31 -> 28
+  ui.handleButton(okClick, eng, net, false, 700, &jan31);
+  ui.handleButton(upPress, eng, net, false, 800, &jan31);
+  ui.renderFrame(eng, tel, net, &jan31, 800, f);
+  assertFrame16(f);
+  assert(strstr(f.row1, "28/02/26") != nullptr);
+
+  // BTN2 LONG_1S cancels without setting time (returns to Main Menu)
+  UiActions a = ui.handleButton(okLong, eng, net, false, 900, &jan31);
+  assert(!a.setManualTime);
+  assert(!ui.isNumericEditActive());
+  assert(ui.isInMenu());
+
+  // Re-enter Atur Waktu -> Atur Manual with timeSynced=false -> defaults to 01/01/26 07:00
+  net.timeSynced = false;
+  ui.handleButton(okClick, eng, net, false, 950, nullptr);   // Main Menu (cursor=4) -> Time Submenu
+  ui.handleButton(dnClick, eng, net, false, 975, nullptr);   // Sinkron NTP -> Atur Manual
+  ui.handleButton(okClick, eng, net, false, 1000, nullptr);  // Enter EDIT_TIME_DATE
+  assert(ui.isNumericEditActive());
+  ui.renderFrame(eng, tel, net, nullptr, 1000, f);
+  assertFrame16(f);
+  assert(strstr(f.row1, "01/01/26") != nullptr);
+  ui.handleButton(okLong, eng, net, false, 1100, nullptr);
+
+  // Leap-day year change clamp: enter with 2028-02-29 07:00, decrement year 28 -> 26 clamps day 29 -> 28
+  net.timeSynced = true;
+  struct tm leapDay = makeTm(2028, 2, 29, 7, 0);
+  ui.handleButton(okClick, eng, net, false, 1150, &leapDay);  // Main Menu -> Time Submenu
+  ui.handleButton(dnClick, eng, net, false, 1175, &leapDay);  // Sinkron NTP -> Atur Manual
+  ui.handleButton(okClick, eng, net, false, 1200, &leapDay);  // Enter EDIT_TIME_DATE
+  ui.handleButton(okClick, eng, net, false, 1300, &leapDay);  // DD -> MM
+  ui.handleButton(okClick, eng, net, false, 1400, &leapDay);  // MM -> YY
+  ui.handleButton(dnPress, eng, net, false, 1500, &leapDay);  // 2028 -> 2027
+  ui.handleButton(dnPress, eng, net, false, 1600, &leapDay);  // 2027 -> 2026
+  ui.handleButton(okClick, eng, net, false, 1700, &leapDay);  // YY -> Jam HH
+  ui.renderFrame(eng, tel, net, &leapDay, 1700, f);
+  assertFrame16(f);
+  assert(strstr(f.row0, "Jam: JJ:MM") != nullptr);
+  assert(strstr(f.row1, "07:00") != nullptr);
+
+  ui.handleButton(upPress, eng, net, false, 1800, &leapDay);  // HH: 07 -> 08
+  ui.handleButton(okClick, eng, net, false, 1900, &leapDay);  // HH -> MM
+  ui.handleButton(ButtonEvent{ButtonId::TOP, ButtonEventType::HOLD_REPEAT, 10}, eng, net, false, 2000, &leapDay);  // MM: 0 -> 10
+  for (int i = 0; i < 5; ++i) {
+    ui.handleButton(upPress, eng, net, false, 2100 + i * 50, &leapDay);  // MM: 10 -> 15
+  }
+  a = ui.handleButton(okClick, eng, net, false, 2500, &leapDay);  // Save!
+  assert(a.setManualTime);
+  assert(a.manualLocalTime.year == 2026);
+  assert(a.manualLocalTime.month == 2);
+  assert(a.manualLocalTime.day == 28);
+  assert(a.manualLocalTime.hour == 8);
+  assert(a.manualLocalTime.minute == 15);
+  assert(a.manualLocalTime.second == 0);
+  assert(!ui.isNumericEditActive());
+}
+
+static void testTimeSubmenuNtpSyncOfflineCancelsAndOnlineTriggers() {
+  SprayerConfig cfg = makeDefaultConfig();
+  SprayerEngine eng;
+  eng.init(cfg, 100);
+
+  NetworkState net{};
+  net.wifiConnected = false;
+  net.timeSynced    = false;
+
+  UiController ui;
+  ui.init(0);
+
+  ButtonEvent dnClick{ButtonId::BOTTOM, ButtonEventType::SHORT_RELEASE, 1};
+  ButtonEvent okClick{ButtonId::CENTER, ButtonEventType::SHORT_RELEASE, 1};
+  TelemetrySnapshot tel = eng.buildTelemetry(28.5f, true, true, false, 100, 0, false, nullptr);
+  LcdFrame f{};
+
+  // Open Main Menu -> 4x down -> Atur Waktu -> enter Time Submenu
+  ui.handleButton(okClick, eng, net, false, 100);
+  for (int i = 0; i < 4; ++i) ui.handleButton(dnClick, eng, net, false, 200 + i * 50);
+  ui.handleButton(okClick, eng, net, false, 500);  // Enter Time Submenu (cursor=0: Sinkron NTP)
+
+  // Offline: selecting Sinkron NTP cancels, shows Wi-Fi unavailable toast, returns to menu
+  UiActions a = ui.handleButton(okClick, eng, net, false, 600);
+  assert(!a.requestNtpSync);
+  assert(ui.isInMenu());
+  ui.renderFrame(eng, tel, net, nullptr, 600, f);
+  assertFrame16(f);
+  assert(strstr(f.row0, "WI-FI TERPUTUS!") != nullptr);
+  assert(strstr(f.row1, "SINKRON BATAL") != nullptr);
+
+  // Wait for toast to expire -> back on Main Menu
+  ui.tick(3000, false, false, false);
+  ui.renderFrame(eng, tel, net, nullptr, 3000, f);
+  assertFrame16(f);
+  assert(strstr(f.row0, "Atur Waktu") != nullptr);
+
+  // Online: selecting Sinkron NTP requests immediate NTP sync
+  net.wifiConnected = true;
+  ui.handleButton(okClick, eng, net, false, 3100);  // Main Menu -> Time Submenu
+  a = ui.handleButton(okClick, eng, net, false, 3200);  // Select Sinkron NTP
+  assert(a.requestNtpSync);
+  assert(ui.isInMenu());
+  ui.renderFrame(eng, tel, net, nullptr, 3200, f);
+  assertFrame16(f);
+  assert(strstr(f.row0, "SINKRON NTP...") != nullptr);
+}
+
+static void testScheduleUnsetTimeShowsAturWaktuOrNtp() {
+  SprayerConfig cfg = makeDefaultConfig();
+  cfg.mode = SprayerMode::SCHEDULE;
+  SprayerEngine eng;
+  eng.init(cfg, 100);
+
+  NetworkState net{};
+  net.timeSynced = false;
+
+  UiController ui;
+  ui.init(0);
+
+  TelemetrySnapshot tel = eng.buildTelemetry(28.5f, true, true, false, 100, 0, false, nullptr);
+  LcdFrame f{};
+  ui.renderFrame(eng, tel, net, nullptr, 100, f);
+  assertFrame16(f);
+  assert(strcmp(f.row1, "ATUR WAKTU / NTP") == 0);
+}
+
 int main() {
   testBacklightSleepSwallowsFirstPressAndMenuTimeout();
   testIntervalEditorAccelCancelAndSave();
   testScheduleEditorPerSlotDurations();
   testEmergencyStopAndSetupModeExitAndAllFrames16();
   testOverflowingTextScrollsRight();
+  testManualTimeEditorPrefillClampCancelAndSave();
+  testTimeSubmenuNtpSyncOfflineCancelsAndOnlineTriggers();
+  testScheduleUnsetTimeShowsAturWaktuOrNtp();
   printf("test_ui_lcd: ALL PASSED\n");
   return 0;
 }
