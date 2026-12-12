@@ -4,6 +4,7 @@
 #include <ctime>
 
 #include "config.h"
+#include "rtc_ds1307.h"
 #include "sensors.h"
 #include "sprayer.h"
 
@@ -22,6 +23,7 @@ struct LcdFrame {
 
 struct UiActions {
   bool          saveConfig           = false;
+  bool          setManualTime        = false;
   bool          requestEnterSetup    = false;
   bool          requestExitSetup     = false;
   bool          requestManualStart   = false;
@@ -30,6 +32,7 @@ struct UiActions {
   bool          modeChanged          = false;
   SprayerMode   newMode              = SprayerMode::OFF;
   SprayerConfig editedConfig{};
+  RtcDateTime   manualLocalTime{};
 };
 
 class UiController {
@@ -45,7 +48,8 @@ class UiController {
                          const SprayerEngine& engine,
                          const NetworkState& net,
                          bool waterLow,
-                         uint32_t nowMs);
+                         uint32_t nowMs,
+                         const struct tm* localNow = nullptr);
 
   void tick(uint32_t nowMs, bool setupModeActive, bool pumpOn, bool waterLow);
 
@@ -66,6 +70,8 @@ class UiController {
     EDIT_SCH_COUNT,
     EDIT_SCH_TIME,
     EDIT_SCH_ACTIVE,
+    EDIT_TIME_DATE,
+    EDIT_TIME_CLOCK,
     MANUAL_CONFIRM
   };
 
@@ -83,6 +89,7 @@ class UiController {
   uint8_t       draftDelayS_     = 0;
   uint8_t       draftActM_       = 0;
   uint8_t       draftActS_       = 0;
+  RtcDateTime   draftTime_{2026, 1, 1, 7, 0, 0};
   uint8_t       manualChoice_    = 1;  // 0=Ya, 1=Tidak (safe default)
 
   bool          backlightOn_     = true;

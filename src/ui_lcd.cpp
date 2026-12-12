@@ -101,7 +101,9 @@ bool UiController::isNumericEditActive() const {
          screen_ == Screen::EDIT_INT_ACTIVE ||
          screen_ == Screen::EDIT_SCH_COUNT ||
          screen_ == Screen::EDIT_SCH_TIME ||
-         screen_ == Screen::EDIT_SCH_ACTIVE;
+         screen_ == Screen::EDIT_SCH_ACTIVE ||
+         screen_ == Screen::EDIT_TIME_DATE ||
+         screen_ == Screen::EDIT_TIME_CLOCK;
 }
 
 void UiController::enterMainMenu(uint32_t nowMs, bool resetCursor) {
@@ -162,7 +164,8 @@ UiActions UiController::handleButton(const ButtonEvent& ev,
                                      const SprayerEngine& engine,
                                      const NetworkState& net,
                                      bool waterLow,
-                                     uint32_t nowMs) {
+                                     uint32_t nowMs,
+                                     const struct tm* localNow) {
   UiActions act;
   if (ev.type == ButtonEventType::NONE) {
     return act;
@@ -222,7 +225,7 @@ UiActions UiController::handleButton(const ButtonEvent& ev,
   }
 
   // --------------------------------------------------------------------------
-  // MAIN MENU (6 items: 0..5)
+  // MAIN MENU (7 items: 0..6)
   // --------------------------------------------------------------------------
   if (screen_ == Screen::MAIN_MENU) {
     if (ev.id == ButtonId::BOTTOM && ev.type == ButtonEventType::LONG_1S) {
@@ -230,11 +233,11 @@ UiActions UiController::handleButton(const ButtonEvent& ev,
       return act;
     }
     if (ev.id == ButtonId::TOP && ev.type == ButtonEventType::SHORT_RELEASE) {
-      menuCursor_ = (menuCursor_ == 0) ? 5 : static_cast<uint8_t>(menuCursor_ - 1);
+      menuCursor_ = (menuCursor_ == 0) ? 6 : static_cast<uint8_t>(menuCursor_ - 1);
       return act;
     }
     if (ev.id == ButtonId::BOTTOM && ev.type == ButtonEventType::SHORT_RELEASE) {
-      menuCursor_ = static_cast<uint8_t>((menuCursor_ + 1) % 6);
+      menuCursor_ = static_cast<uint8_t>((menuCursor_ + 1) % 7);
       return act;
     }
     if (ev.id == ButtonId::CENTER && ev.type == ButtonEventType::SHORT_RELEASE) {
@@ -267,11 +270,30 @@ UiActions UiController::handleButton(const ButtonEvent& ev,
           manualChoice_ = 1;  // Default "Tidak"
           screen_       = Screen::MANUAL_CONFIRM;
           break;
-        case 4:  // Atur Wi-Fi
+        case 4: {  // Atur Waktu
+          int yr = (localNow != nullptr) ? (localNow->tm_year + 1900) : 0;
+          if (net.timeSynced && localNow != nullptr &&
+              yr >= static_cast<int>(RTC_MIN_VALID_YEAR) &&
+              yr <= static_cast<int>(RTC_MAX_VALID_YEAR)) {
+            draftTime_.year   = static_cast<uint16_t>(yr);
+            draftTime_.month  = static_cast<uint8_t>(localNow->tm_mon + 1);
+            draftTime_.day    = static_cast<uint8_t>(localNow->tm_mday);
+            draftTime_.hour   = static_cast<uint8_t>(localNow->tm_hour);
+            draftTime_.minute = static_cast<uint8_t>(localNow->tm_min);
+            draftTime_.second = 0;
+          } else {
+            draftTime_ = {2026, 1, 1, 7, 0, 0};
+          }
+          editField_      = 0;
+          lastEditStepMs_ = nowMs;
+          screen_         = Screen::EDIT_TIME_DATE;
+          break;
+        }
+        case 5:  // Atur Wi-Fi
           act.requestEnterSetup = true;
           returnHome(nowMs);
           break;
-        case 5:  // < Keluar
+        case 6:  // < Keluar
         default:
           returnHome(nowMs);
           break;
@@ -482,6 +504,56 @@ UiActions UiController::handleButton(const ButtonEvent& ev,
     return act;
   }
 
+  if (screen_ == Screen::EDIT_TIME_DATE) {
+    if (delta != 0) {
+      if (editField_ == 0) {
+        uint8_t maxD   = daysInMonth(draftTime_.year, draftTime_.month);
+        draftTime_.day = static_cast<uint8_t>(wrapAdjust(draftTime_.day, 1, maxD, delta));
+      } else if (editField_ == 1) {
+        draftTime_.month = static_cast<uint8_t>(wrapAdjust(draftTime_.month, 1, 12, delta));
+        uint8_t maxD     = daysInMonth(draftTime_.year, draftTime_.month);
+        if (draftTime_.day > maxD) draftTime_.day = maxD;
+      } else {
+        draftTime_.year = static_cast<uint16_t>(
+            wrapAdjust(draftTime_.year, RTC_MIN_VALID_YEAR, RTC_MAX_VALID_YEAR, delta));
+        uint8_t maxD = daysInMonth(draftTime_.year, draftTime_.month);
+        if (draftTime_.day > maxD) draftTime_.day = maxD;
+      }
+    } else if (ev.id == ButtonId::CENTER && ev.type == ButtonEventType::SHORT_RELEASE) {
+      if (editField_ < 2) {
+        ++editField_;
+        lastEditStepMs_ = nowMs;
+      } else {
+        editField_      = 0;
+        lastEditStepMs_ = nowMs;
+        screen_         = Screen::EDIT_TIME_CLOCK;
+      }
+    }
+    return act;
+  }
+
+  if (screen_ == Screen::EDIT_TIME_CLOCK) {
+    if (delta != 0) {
+      if (editField_ == 0) {
+        draftTime_.hour = static_cast<uint8_t>(wrapAdjust(draftTime_.hour, 0, 23, delta));
+      } else {
+        draftTime_.minute = static_cast<uint8_t>(wrapAdjust(draftTime_.minute, 0, 59, delta));
+      }
+    } else if (ev.id == ButtonId::CENTER && ev.type == ButtonEventType::SHORT_RELEASE) {
+      if (editField_ == 0) {
+        editField_      = 1;
+        lastEditStepMs_ = nowMs;
+      } else {
+        draftTime_.second   = 0;
+        act.setManualTime   = true;
+        act.manualLocalTime = draftTime_;
+        showToast(LcdText::TOAST_SAVED, "", nowMs, 1000);
+        enterMainMenu(nowMs, false);
+      }
+    }
+    return act;
+  }
+
   return act;
 }
 
@@ -676,15 +748,16 @@ void UiController::renderFrame(const SprayerEngine& engine,
   }
 
   if (screen_ == Screen::MAIN_MENU) {
-    static const char* const kMainItems[6] = {
+    static const char* const kMainItems[7] = {
         LcdText::MENU_MODE,
         LcdText::MENU_INTERVAL,
         LcdText::MENU_SCHEDULE,
         LcdText::MENU_MANUAL,
+        LcdText::MENU_TIME,
         LcdText::MENU_WIFI,
         LcdText::MENU_EXIT};
     uint32_t elapsed = (nowMs >= lastActivityMs_) ? (nowMs - lastActivityMs_) : 0;
-    renderTwoRowMenu(kMainItems, 6, menuCursor_, elapsed, out);
+    renderTwoRowMenu(kMainItems, 7, menuCursor_, elapsed, out);
     return;
   }
 
@@ -758,6 +831,27 @@ void UiController::renderFrame(const SprayerEngine& engine,
     pad16(out.row1, r1);
     return;
   }
+  if (screen_ == Screen::EDIT_TIME_DATE) {
+    pad16(out.row0, "Tgl: HH/BB/TT");
+    char f0[3], f1[3], f2[3];
+    snprintf(f0, sizeof(f0), (editField_ == 0 && blinkHide) ? "__" : "%02u", draftTime_.day);
+    snprintf(f1, sizeof(f1), (editField_ == 1 && blinkHide) ? "__" : "%02u", draftTime_.month);
+    snprintf(f2, sizeof(f2), (editField_ == 2 && blinkHide) ? "__" : "%02u",
+             static_cast<unsigned>(draftTime_.year % 100U));
+    snprintf(r1, sizeof(r1), "    %s/%s/%s", f0, f1, f2);
+    pad16(out.row1, r1);
+    return;
+  }
+
+  if (screen_ == Screen::EDIT_TIME_CLOCK) {
+    pad16(out.row0, "Jam: JJ:MM");
+    char f0[3], f1[3];
+    snprintf(f0, sizeof(f0), (editField_ == 0 && blinkHide) ? "__" : "%02u", draftTime_.hour);
+    snprintf(f1, sizeof(f1), (editField_ == 1 && blinkHide) ? "__" : "%02u", draftTime_.minute);
+    snprintf(r1, sizeof(r1), "     %s:%s", f0, f1);
+    pad16(out.row1, r1);
+    return;
+  }
 }
 
 #ifdef ARDUINO
@@ -775,8 +869,12 @@ static bool probeI2CAddress(uint8_t addr) {
 static uint8_t scanI2CLcdAddress() {
   if (probeI2CAddress(0x27)) return 0x27;
   if (probeI2CAddress(0x3F)) return 0x3F;
-  for (uint8_t addr = 0x08; addr <= 0x77; ++addr) {
-    if (addr == 0x27 || addr == 0x3F) continue;
+  for (uint8_t addr = 0x20; addr <= 0x27; ++addr) {
+    if (addr == 0x27) continue;
+    if (probeI2CAddress(addr)) return addr;
+  }
+  for (uint8_t addr = 0x38; addr <= 0x3F; ++addr) {
+    if (addr == 0x3F) continue;
     if (probeI2CAddress(addr)) return addr;
   }
   return 0;
