@@ -778,6 +778,11 @@ void netTimeTask(void* pvParameters) {
     // 3. Normal STA background maintenance
     bool connectedNow = (WiFi.status() == WL_CONNECTED);
     if (connectedNow) {
+      uint64_t nowUpSec = netMonotonicSec();
+      bool ntpDue = !sHasNtpSyncedThisBoot ||
+                    (nowUpSec >= sLastNtpSyncUptimeSec &&
+                     (nowUpSec - sLastNtpSyncUptimeSec) >= RTC_RESYNC_PERIOD_SEC);
+
       if (!sWasConnected) {
         sWasConnected             = true;
         sLocalNet.wifiConnected   = true;
@@ -786,7 +791,8 @@ void netTimeTask(void* pvParameters) {
         snprintf(sLocalNet.ipStr, sizeof(sLocalNet.ipStr), "%s", ip.c_str());
         Serial.print("[NET] Wi-Fi reconnected, IP: ");
         Serial.println(sLocalNet.ipStr);
-        if (!sNtpConfigured) {
+        if (!sNtpConfigured || ntpDue) {
+          sLastAutoNtpAttemptSec = nowUpSec;
           applyNtpWithCurrentTz();
         }
         if (sNetCfg.tzMode == TzMode::AUTO && !sTzDetectedThisBoot) {
@@ -801,16 +807,13 @@ void netTimeTask(void* pvParameters) {
         detectTimezoneViaIpApi();
       }
 
-      // 24-hour periodic auto-NTP sync when Wi-Fi is connected
-      uint64_t nowUpSec = netMonotonicSec();
-      if (sHasNtpSyncedThisBoot && !sManualNtpPending &&
-          nowUpSec >= sLastNtpSyncUptimeSec &&
-          (nowUpSec - sLastNtpSyncUptimeSec) >= RTC_RESYNC_PERIOD_SEC &&
+      // 24-hour periodic auto-NTP sync (and 5-min retry while connected if overdue sync had no internet)
+      if (ntpDue && !sManualNtpPending &&
           (sLastAutoNtpAttemptSec == 0 ||
            (nowUpSec >= sLastAutoNtpAttemptSec &&
             (nowUpSec - sLastAutoNtpAttemptSec) >= RTC_AUTO_NTP_RETRY_SEC))) {
         sLastAutoNtpAttemptSec = nowUpSec;
-        Serial.println("[NET] 24h elapsed since last NTP sync; triggering auto-sync");
+        Serial.println("[NET] Auto-NTP sync due; triggering sync");
         applyNtpWithCurrentTz();
       }
     } else {
