@@ -7,6 +7,12 @@
 #include <HTTPClient.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <esp_idf_version.h>
+#if __has_include(<esp_sntp.h>)
+#include <esp_sntp.h>
+#else
+#include <sntp.h>
+#endif
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -60,6 +66,8 @@ static bool     sSaveRequested      = false;
 static bool     sRescanRequested    = false;
 
 static bool     sNtpConfigured      = false;
+static bool     sSntpCbRegistered   = false;
+static volatile bool sSntpSyncedPending = false;
 static bool     sTzDetectedThisBoot = false;
 static bool     sTzRetryScheduled   = false;
 static uint32_t sTzLastAttemptMs    = 0;
@@ -176,11 +184,21 @@ static void scanNetworksSta() {
   Serial.println(sScannedCount);
 }
 
+static void onSntpTimeSynced(struct timeval* tv) {
+  (void)tv;
+  sSntpSyncedPending = true;
+}
+
 static void applyNtpWithCurrentTz() {
   char posixTz[24];
   buildPosixTzFromOffsetSec(sNetCfg.tzOffsetSec, posixTz, sizeof(posixTz));
   formatTzShortLabel(sNetCfg.tzOffsetSec, sLocalNet.tzLabel, sizeof(sLocalNet.tzLabel));
   sLocalNet.tzOffsetSec = sNetCfg.tzOffsetSec;
+
+  if (!sSntpCbRegistered) {
+    sntp_set_time_sync_notification_cb(onSntpTimeSynced);
+    sSntpCbRegistered = true;
+  }
 
   configTzTime(posixTz, "pool.ntp.org", "time.google.com", "id.pool.ntp.org");
   sNtpConfigured = true;
@@ -518,6 +536,13 @@ void netTimeInit(SemaphoreHandle_t stateMutex,
   formatTzShortLabel(sNetCfg.tzOffsetSec, sLocalNet.tzLabel, sizeof(sLocalNet.tzLabel));
   sLocalNet.tzOffsetSec = sNetCfg.tzOffsetSec;
   snprintf(sLocalNet.ssid, sizeof(sLocalNet.ssid), "%s", sNetCfg.wifiSsid);
+
+  time_t epochNow = 0;
+  struct tm tmNow{};
+  time(&epochNow);
+  localtime_r(&epochNow, &tmNow);
+  sLocalNet.timeSynced = (tmNow.tm_year > (2016 - 1900));
+
   publishNetState();
 }
 
@@ -761,7 +786,16 @@ void netTimeTask(void* pvParameters) {
       }
     }
 
-    // 4. Non-blocking NTP wall-clock sync check
+    // 4. Non-blocking NTP wall-clock sync check & RTC sync handoff
+    if (sSntpSyncedPending) {
+      sSntpSyncedPending = false;
+      if (sCtrlQueue != nullptr) {
+        ControlCommand syncCmd{};
+        syncCmd.type = ControlCmdType::SYNC_RTC_FROM_SYSTEM;
+        xQueueSend(sCtrlQueue, &syncCmd, pdMS_TO_TICKS(10));
+      }
+    }
+
     time_t epochNow = 0;
     struct tm tmNow{};
     time(&epochNow);

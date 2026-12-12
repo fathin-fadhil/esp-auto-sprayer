@@ -26,10 +26,13 @@
 #include <freertos/queue.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
+#include <sys/time.h>
+#include <cstdlib>
 #include <ctime>
 
 #include "config.h"
 #include "net_time.h"
+#include "rtc_ds1307.h"
 #include "sensors.h"
 #include "sprayer.h"
 #include "storage.h"
@@ -77,6 +80,20 @@ static void setRelay(bool on) {
 
 static uint64_t monotonicSec() {
   return static_cast<uint64_t>(esp_timer_get_time() / 1000000ULL);
+}
+
+static void applySystemPosixTz(int32_t tzOffsetSec) {
+  char posixTz[24];
+  buildPosixTzFromOffsetSec(tzOffsetSec, posixTz, sizeof(posixTz));
+  setenv("TZ", posixTz, 1);
+  tzset();
+}
+
+static void setSystemEpochUtc(int64_t utcEpoch) {
+  struct timeval tv{};
+  tv.tv_sec  = static_cast<time_t>(utcEpoch);
+  tv.tv_usec = 0;
+  settimeofday(&tv, nullptr);
 }
 
 // ============================================================================
@@ -199,6 +216,8 @@ static void controlTask(void* pvParameters) {
   bool firstFrame           = true;
   bool setupEnterPending    = false;
   uint32_t setupPendingMs   = 0;
+  bool rtcSyncedFromNtp     = false;
+  uint64_t lastRtcNtpSyncSec = 0;
 
   for (;;) {
     esp_task_wdt_reset();
@@ -294,15 +313,40 @@ static void controlTask(void* pvParameters) {
           pushCommandAck(ctrlCmd.cmdId, true, "OK");
           Serial.println("[CTRL] Remote config applied & saved to NVS");
         }
+      } else if (ctrlCmd.type == ControlCmdType::SYNC_RTC_FROM_SYSTEM) {
+        time_t sysEpoch = 0;
+        time(&sysEpoch);
+        if (static_cast<int64_t>(sysEpoch) >= 1704067200LL) {  // >= 2024-01-01 UTC
+          int64_t rtcEpoch  = 0;
+          bool    rtcReadOk = rtcHwReadEpoch(rtcEpoch);
+          if (shouldSyncRtcFromNtp(rtcSyncedFromNtp, nowSec, lastRtcNtpSyncSec,
+                                   rtcReadOk, static_cast<int64_t>(sysEpoch), rtcEpoch)) {
+            if (rtcHwWriteEpoch(static_cast<int64_t>(sysEpoch))) {
+              rtcSyncedFromNtp  = true;
+              lastRtcNtpSyncSec = nowSec;
+              Serial.printf("[RTC] Synced DS1307 from NTP (epoch=%lld)\n",
+                            static_cast<long long>(sysEpoch));
+            } else {
+              Serial.println("[WARN] Failed to write NTP time to DS1307");
+            }
+          }
+        }
       }
     }
 
     // 4. Process button events through UI state machine
+    time_t epochNow = 0;
+    struct tm tmNow{};
+    time(&epochNow);
+    localtime_r(&epochNow, &tmNow);
+    bool timeValid = (tmNow.tm_year > (2016 - 1900));
+
     NetworkState effectiveNet = net;
     effectiveNet.setupModeActive = net.setupModeActive || setupEnterPending;
+    effectiveNet.timeSynced      = timeValid;
 
     for (uint8_t i = 0; i < btnCount; ++i) {
-      UiActions act = gUi.handleButton(btnEvents[i], gSprayer, effectiveNet, readings.waterLow, nowMs);
+      UiActions act = gUi.handleButton(btnEvents[i], gSprayer, effectiveNet, readings.waterLow, nowMs, &tmNow);
 
       if (act.modeChanged) {
         gSprayer.setMode(act.newMode, nowSec);
@@ -318,6 +362,22 @@ static void controlTask(void* pvParameters) {
         publishSprayerConfig(true);
         pushHardwareEvent(HardwareEventType::LOCAL_CONFIG_CHANGED, nowSec);
         Serial.println("[UI] Schedule/Interval config saved to NVS");
+      }
+      if (act.setManualTime) {
+        int32_t tzOff = (net.tzLabel[0] != '\0') ? net.tzOffsetSec : gSprayer.getConfig().tzOffsetSec;
+        int64_t utcEpoch = civilToUnixEpoch(act.manualLocalTime) - static_cast<int64_t>(tzOff);
+        setSystemEpochUtc(utcEpoch);
+        time(&epochNow);
+        localtime_r(&epochNow, &tmNow);
+        timeValid = (tmNow.tm_year > (2016 - 1900));
+        effectiveNet.timeSynced = timeValid;
+        if (rtcHwWriteEpoch(utcEpoch)) {
+          Serial.printf("[RTC] Manual time saved to system + DS1307 (epoch=%lld)\n",
+                        static_cast<long long>(utcEpoch));
+        } else {
+          gUi.showToast(LcdText::TOAST_RTC_ERR, "", nowMs, 2000);
+          Serial.println("[WARN] Manual time set on ESP32, but DS1307 write failed");
+        }
       }
       if (act.requestManualStart) {
         handleSprayerEvent(gSprayer.startManualSpray(readings.waterLow, nowSec), nowMs, nowSec);
@@ -348,12 +408,7 @@ static void controlTask(void* pvParameters) {
     gSprayer.setSetupModeActive(effectiveSetup, nowSec);
     gSprayer.setMenuActive(gUi.isInMenu());
 
-    time_t epochNow = 0;
-    struct tm tmNow{};
-    time(&epochNow);
-    localtime_r(&epochNow, &tmNow);
-
-    SprayerEvent tickEv = gSprayer.tick(nowSec, readings.waterLow, net.timeSynced, &tmNow);
+    SprayerEvent tickEv = gSprayer.tick(nowSec, readings.waterLow, timeValid, &tmNow);
     setRelay(gSprayer.isPumpOn());
     handleSprayerEvent(tickEv, nowMs, nowSec);
 
@@ -367,9 +422,10 @@ static void controlTask(void* pvParameters) {
     TelemetrySnapshot tel = gSprayer.buildTelemetry(
         readings.tempC, readings.tempValid, readings.tempInitDone,
         readings.waterLow, nowSec, static_cast<int64_t>(epochNow),
-        net.timeSynced, &tmNow);
+        timeValid, &tmNow);
 
     effectiveNet.setupModeActive = effectiveSetup;
+    effectiveNet.timeSynced      = timeValid;
     LcdFrame frame{};
     gUi.renderFrame(gSprayer, tel, effectiveNet, &tmNow, nowMs, frame);
     lcdHwApply(frame, firstFrame);
@@ -417,12 +473,26 @@ void setup() {
   Serial.print("[BOOT] Reset reason: ");
   Serial.println(static_cast<int>(esp_reset_reason()));
 
-  // 3. Persistent NVS config
+  // 3. Persistent NVS config & offline timezone + DS1307 boot clock seed
   storageInit();
   SprayerConfig cfg{};
   bool loadedFromNvs = storageLoadConfig(cfg);
   Serial.println(loadedFromNvs ? "[BOOT] Loaded config from NVS"
                                : "[BOOT] No valid NVS config; using defaults");
+  applySystemPosixTz(cfg.tzOffsetSec);
+
+  if (rtcHwInit(RTC_SDA_PIN, RTC_SCL_PIN, RTC_I2C_FREQ_HZ)) {
+    int64_t rtcEpoch = 0;
+    if (rtcHwReadEpoch(rtcEpoch)) {
+      setSystemEpochUtc(rtcEpoch);
+      Serial.printf("[BOOT] Clock seeded from DS1307 (epoch=%lld)\n",
+                    static_cast<long long>(rtcEpoch));
+    } else {
+      Serial.println("[WARN] DS1307 present but halted/unset; awaiting NTP or Atur Waktu");
+    }
+  } else {
+    Serial.println("[WARN] DS1307 not detected on GPIO 18/19");
+  }
 
   // 4. Hardware peripherals & controllers
   sensorsInit();
